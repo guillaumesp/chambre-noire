@@ -28,3 +28,5 @@ pub mod style;
 pub mod thumbnails;
 #[cfg(feature = "gui")]
 pub mod gui;
+#[cfg(feature = "gui")]
+pub mod update;

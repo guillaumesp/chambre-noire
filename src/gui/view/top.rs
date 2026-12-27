@@ -1,7 +1,7 @@
 //! Window: tabs, messages, and what replaces them when the library cannot be opened.
 use super::icons::{self, Icon};
 use super::widgets::primary;
-use super::{adjust, dialogs, filmstrip, library, presets, theme, viewer};
+use super::{adjust, dialogs, filmstrip, library, presets, theme, update, viewer};
 use crate::catalog::RecoverFrom;
 use crate::core::Code;
 use crate::gui::app::{App, NoticeAct, Status, Tab};
@@ -21,6 +21,7 @@ pub fn show(app: &mut App, ui: &mut Ui, frame: &eframe::Frame) {
     }
     let bar = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 5));
     Panel::top("barre").frame(bar).show(ui, |ui| top_bar(app, ui));
+    update::banner(app, ui);
     match app.tab {
         Tab::Library => library::show(app, ui, frame),
         Tab::Edition => edition(app, ui, frame),
@@ -248,6 +249,7 @@ fn failed(app: &mut App, ui: &mut Ui) {
             if ui.button("Réessayer").clicked() {
                 app.reopen_catalog();
             }
+            update::leave_trial(app, ui);
         });
     });
 }
@@ -304,6 +306,7 @@ fn upgrade_failed(app: &mut App, ui: &mut Ui, detail: &str) {
                 if ui.add(primary("Réessayer")).clicked() {
                     app.reopen_catalog();
                 }
+                update::leave_trial(app, ui);
                 folder_and_quit(app, ui);
             });
         });
@@ -325,6 +328,7 @@ fn newer_version(app: &mut App, ui: &mut Ui) {
             if ui.add(primary("Réessayer")).clicked() {
                 app.reopen_catalog();
             }
+            update::look_for_newer(app, ui);
             folder_and_quit(app, ui);
         });
     });

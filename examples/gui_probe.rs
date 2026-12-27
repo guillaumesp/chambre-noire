@@ -195,7 +195,7 @@ fn main() {
     };
     let c = Choice { mode, adapter: None };
     Prefs { renderer: Settings { preview: c.clone(), export: c }, ..Default::default() }.save(&dirs.config).unwrap();
-    let launch = Launch { dirs, paths: vec![photo.into()], picker: None };
+    let launch = Launch { dirs, paths: vec![photo.into()], picker: None, update: None };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_title("Chambre noire (mesure)").with_inner_size(vec2(1440.0, 900.0)),
         wgpu_options: graphics(),

@@ -18,9 +18,34 @@
 
 ## État
 - Mis au point surtout avec des fichiers ARW de Sony A7 IV et A7 V. Les autres appareils dépendent de [`rawler`](https://crates.io/crates/rawler) et sont peu ou pas essayés.
-- Utilisé sous Windows 11 ARM64. La version 0.2.0 n'a pas été essayée sous Linux, ni sous Windows x64.
+- Utilisé sous Windows 11 ARM64. Les programmes pour Windows x64 et Linux sont construits à chaque version, mais très peu essayés.
 - Les échanges XMP et DNG n'ont pas été vérifiés dans Lightroom.
-- Aucun programme prêt à l'emploi n'est encore proposé : il faut compiler le code.
+
+## Installer
+Les programmes sont sur la [page des versions](https://github.com/guillaumesp/chambre-noire/releases) :
+
+| Ordinateur | Fichier |
+|---|---|
+| Windows, processeur Intel ou AMD | `windows-x64.zip` |
+| Windows, processeur ARM | `windows-arm64.zip` |
+| Linux, Intel ou AMD (glibc 2.31 ou plus récente) | `linux-x64.zip` |
+| Linux, ARM 64 bits (glibc 2.31 ou plus récente) | `linux-arm64.zip` |
+
+1. Décompressez tout le fichier dans un dossier à vous, par exemple `Chambre noire` dans vos documents. Gardez les trois programmes ensemble.
+2. Lancez `chambre-noire`.
+
+Les programmes n'ont pas de certificat Windows : au premier lancement, Windows peut afficher un avertissement sur un éditeur inconnu.
+
+## Mises à jour
+Au démarrage, une fois par jour au plus, l'application demande à GitHub quelle est la dernière version publiée. Rien n'est téléchargé ni installé sans votre clic sur « Installer et redémarrer ».
+
+- **Ce qui est envoyé** : la demande de deux petits fichiers, sous le nom `chambre-noire`. Ni photo, ni réglage, ni identifiant, ni version utilisée. Comme pour tout téléchargement, GitHub voit votre adresse Internet.
+- **La désactiver** : Préférences > « Mises à jour » > décocher « Chercher une nouvelle version au démarrage ». Aucune demande ne part plus, sauf si vous cliquez sur « Vérifier maintenant ».
+- **Contrôle** : l'annonce est signée par l'auteur et contient l'empreinte des programmes. Un fichier modifié, incomplet ou plus ancien est refusé.
+- **Pendant l'installation** : les autres programmes de Chambre noire doivent être fermés, y compris Claude s'il utilise l'outil MCP. Les trois programmes sont remplacés ensemble et les précédents gardés dans `version-precedente`.
+- **Revenir en arrière** : si la nouvelle version ne démarre pas, la précédente revient d'elle-même. Vous pouvez aussi la reprendre dans Préférences > « Mises à jour » > « Revenir à la version… ». Si elle ne sait pas lire la bibliothèque actuelle, celle d'avant la mise à jour revient avec elle, et l'actuelle est mise de côté.
+
+L'installation automatique demande un dossier où l'application peut écrire. Ailleurs, ou si vous avez compilé le programme, elle indique seulement la page des versions.
 
 ## Compiler
 Il faut Rust 1.95 et, sous Windows, les outils de compilation C++ de Visual Studio.

@@ -14,6 +14,8 @@ pub(crate) const LOG: &str = "catalogue.db-wal";
 pub(crate) const INDEX: &str = "catalogue.db-shm";
 /// Lock shared by those using the catalogue.
 pub(crate) const IN_USE: &str = "catalogue.lock";
+/// Lock of the one that opens, upgrades or replaces it.
+pub(crate) const OPENING: &str = "ouverture.lock";
 /// Backups kept: the latest ones, whatever their age, and the last one of each of the latest
 /// days with one. Closing the application ten times a day must not push out the older days.
 const RECENT: usize = 3;
@@ -215,6 +217,12 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Day and time here, in French, of a time in milliseconds.
+pub fn local_date(at: i64) -> String {
+    let read = || Connection::open_in_memory()?.query_row("SELECT strftime('%d/%m/%Y à %H:%M', ? / 1000, 'unixepoch', 'localtime')", [at], |r| r.get(0));
+    read().unwrap_or_else(|_| "date inconnue".into())
+}
+
 /// Default location, one per user and machine.
 pub fn default_dir() -> Result<PathBuf> {
     Ok(dirs::data_local_dir().context("dossier de données introuvable")?.join("chambre-noire"))
@@ -259,7 +267,7 @@ fn lock_file(dir: &Path, name: &str) -> Result<File> {
 
 /// One process at a time creates, upgrades, replaces and backs up the catalogue.
 pub(crate) fn wait_lock(dir: &Path) -> Result<File> {
-    let f = lock_file(dir, "ouverture.lock")?;
+    let f = lock_file(dir, OPENING)?;
     f.lock()?;
     Ok(f)
 }

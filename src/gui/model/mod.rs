@@ -6,5 +6,6 @@ pub mod mask;
 pub mod prefs;
 pub mod presets;
 pub mod session;
+pub mod update;
 pub mod viewport;
 pub mod tree;

@@ -15,5 +15,6 @@ pub mod masks;
 pub mod presets;
 pub mod theme;
 pub mod top;
+pub mod update;
 pub mod viewer;
 pub mod widgets;

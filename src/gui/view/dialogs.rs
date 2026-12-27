@@ -1,7 +1,7 @@
 //! Modal windows: questions, reports, preferences.
 use super::adjust::LOOKS;
 use super::widgets::{footer, modal, primary};
-use super::{export, import, theme};
+use super::{export, import, theme, update};
 use crate::catalog::fold;
 use crate::collections::{branch, path};
 use crate::core::{Changed, Deletion, Id, Leaving, NodeKind, Photo, Request, Storage, StorageReport};
@@ -17,6 +17,7 @@ use crate::migrate::Kept;
 use crate::params::Edit;
 use crate::renderer::{Choice, Mode};
 use eframe::egui::{self, Context, Grid, RichText, ScrollArea, TextEdit, Ui};
+use crate::update::install::Previous;
 use std::path::PathBuf;
 
 pub enum Dialog {
@@ -39,6 +40,8 @@ pub enum Dialog {
     Storage { to: Storage },
     /// Before going back to an older catalogue.
     TakeBack(Kept),
+    /// Before going back to the previous application.
+    GoBack(Previous),
     Quit,
     Preferences,
     Shortcuts,
@@ -362,6 +365,7 @@ fn draw(app: &mut App, ctx: &Context, frame: &eframe::Frame, d: &mut Dialog) -> 
             });
         })
         .1,
+        Dialog::GoBack(p) => modal(ctx, "precedente", &format!("Revenir à la version {} ?", p.version), 500.0, |ui| close = update::go_back(app, ui, p)).1,
         Dialog::Quit => modal(ctx, "quitter", "Un travail est en cours", 440.0, |ui| {
             ui.label("Quitter maintenant l’arrêtera. Les fichiers déjà terminés sont conservés.");
             footer(ui, |ui| {
@@ -377,6 +381,7 @@ fn draw(app: &mut App, ctx: &Context, frame: &eframe::Frame, d: &mut Dialog) -> 
         .1,
         Dialog::Preferences => modal(ctx, "preferences", "Préférences", 540.0, |ui| {
             let height = ui.ctx().content_rect().height() - 150.0;
+            let stage = app.updates.stage.clone();
             let question = ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| preferences(app, ui, frame)).inner;
             footer(ui, |ui| {
                 close = ui.add(primary("Fermer")).clicked();
@@ -387,6 +392,8 @@ fn draw(app: &mut App, ctx: &Context, frame: &eframe::Frame, d: &mut Dialog) -> 
                 app.dialogs.splice(0..0, [q, Dialog::Preferences]);
                 close = true;
             }
+            // Installing: the rest is said under the tabs.
+            close |= app.updates.stage != stage;
         })
         .1,
         Dialog::Shortcuts => modal(ctx, "raccourcis", "Raccourcis", 560.0, |ui| {
@@ -598,6 +605,13 @@ fn preferences(app: &mut App, ui: &mut Ui, frame: &eframe::Frame) -> Option<Dial
             question = older(app, ui).map(Dialog::TakeBack).or(question.take());
             ui.end_row();
         }
+
+        ui.vertical(|ui| {
+            ui.add_space(3.0);
+            ui.label("Mises à jour")
+        });
+        question = update::preferences(app, ui).map(Dialog::GoBack).or(question.take());
+        ui.end_row();
 
         ui.vertical(|ui| ui.label("Claude (MCP)"));
         claude(app, ui, frame);

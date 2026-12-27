@@ -449,7 +449,7 @@ pub fn take_back_with(dir: &Path, source: &Path, on: OnStage, free: &dyn Fn(&Pat
 }
 
 #[cfg(windows)]
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let name: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let mut n = 0;
@@ -459,13 +459,13 @@ fn free_space(dir: &Path) -> Option<u64> {
 }
 
 #[cfg(unix)]
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     let s = rustix::fs::statvfs(dir).ok()?;
     Some(s.f_bavail * s.f_frsize)
 }
 
 #[cfg(not(any(windows, unix)))]
-fn free_space(_: &Path) -> Option<u64> {
+pub(crate) fn free_space(_: &Path) -> Option<u64> {
     None
 }
 

@@ -6,6 +6,7 @@ pub mod load;
 pub mod render;
 pub mod task;
 pub mod thumbs;
+pub mod update;
 
 use crate::core::{Error, Id, Photo, Progress, Request, Response};
 use crate::params::Edit;
@@ -54,6 +55,7 @@ pub enum Event {
     TaskDone { task: u64, outcome: task::Outcome },
     Picked { purpose: files::Purpose, paths: Vec<PathBuf> },
     Adapters(Vec<String>),
+    Update(update::News),
     /// Message for the user, in French.
     Notice(String),
 }

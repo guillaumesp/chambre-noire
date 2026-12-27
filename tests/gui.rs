@@ -15,8 +15,15 @@ use chambre_noire::gui::view::dialogs::Dialog;
 use chambre_noire::gui::work::files::{Picker, Purpose};
 use chambre_noire::settings::Assistant;
 use chambre_noire::sidecar::{Flag, Label};
+#[path = "common/releases.rs"]
+mod releases;
 #[path = "common/v4.rs"]
 mod v4;
+use chambre_noire::gui::model::update::{Memory, Stage, Updating};
+use chambre_noire::update::install::{Folder, Message, Pending, Start, at_start, window_lock};
+use chambre_noire::update::package::{MAIN, PROGRAMS};
+use chambre_noire::update::{Kind, Setup, Version};
+use releases::{Site, entries, newer, programs, zip};
 use chambre_noire::params::{Edit, Look, Shape, WhiteBalance, sidecar_path};
 use chambre_noire::renderer::{Choice, Mode, Settings};
 use eframe::egui::accesskit::Role;
@@ -134,7 +141,7 @@ impl Lab {
         self
     }
     fn launch_with(&self, paths: &[&Path], picker: Option<Picker>, b: HarnessBuilder<App>) -> Ui {
-        let launch = Launch { dirs: self.dirs(), paths: paths.iter().map(|p| p.to_path_buf()).collect(), picker };
+        let launch = Launch { dirs: self.dirs(), paths: paths.iter().map(|p| p.to_path_buf()).collect(), picker, update: None };
         let h = b.with_step_dt(1.0 / 60.0).with_max_steps(8).build_eframe(|cc| App::new(&cc.egui_ctx, cc.wgpu_render_state.clone(), launch));
         let mut ui = Ui { h };
         ui.wait("the catalogue", |a| !matches!(a.status, Status::Opening | Status::Upgrading(_)));
@@ -2217,7 +2224,7 @@ fn preferences_tell_where_the_library_is() {
         let lab = Lab::new();
         let mut dirs = lab.dirs();
         dirs.catalog = lab.path(folder);
-        let launch = Launch { dirs, paths: vec![], picker: None };
+        let launch = Launch { dirs, paths: vec![], picker: None, update: None };
         let h = Harness::builder().with_size(vec2(940.0, 600.0)).with_step_dt(1.0 / 60.0).with_max_steps(8);
         let mut ui = Ui { h: h.build_eframe(|cc| App::new(&cc.egui_ctx, cc.wgpu_render_state.clone(), launch)) };
         // A row of the preferences waits for where the edits are.
@@ -2622,6 +2629,423 @@ fn claude_is_allowed_in_the_preferences() {
     assert!(ui.text("Désactivé : tout est refusé à Claude") && ui.text("Autorisations de Claude illisibles"));
     click(&mut ui, "Autoriser Claude à utiliser Chambre noire");
     assert_eq!(read(), Assistant { enabled: true, ..Default::default() });
+}
+
+// ---------------------------------------------------------------- updates
+
+/// The application among its programs, and a site that offers a newer version.
+struct Updated {
+    lab: Lab,
+    site: Site,
+    pending: Pending,
+}
+
+const CLICK: &str = "Installer et redémarrer";
+
+impl Updated {
+    fn new() -> Updated {
+        let u = Updated { lab: Lab::new(), site: Site::new(), pending: Pending::default() };
+        programs(&u.app(), "old");
+        u.site.publish(newer(), zip(&entries("new")));
+        u
+    }
+    fn app(&self) -> PathBuf {
+        self.lab.path("programmes").to_str().unwrap().trim_start_matches(r"\\?\").into()
+    }
+    fn setup(&self) -> Setup {
+        self.site.setup(&self.app().join(MAIN))
+    }
+    fn launch_with(&self, setup: Setup, b: HarnessBuilder<App>) -> Ui {
+        let Start::Run { trial, message } = at_start(&setup.program) else { panic!() };
+        let window = window_lock(&setup.program);
+        let update = Some(Updating { setup: Ok(setup), trial, message, window, pending: self.pending.clone() });
+        let launch = Launch { dirs: self.lab.dirs(), paths: vec![], picker: None, update };
+        let h = b.with_step_dt(1.0 / 60.0).with_max_steps(8).build_eframe(|cc| App::new(&cc.egui_ctx, cc.wgpu_render_state.clone(), launch));
+        let mut ui = Ui { h };
+        ui.wait("the catalogue", |a| !matches!(a.status, Status::Opening | Status::Upgrading(_)) && !a.updates.checking);
+        ui
+    }
+    fn launch(&self) -> Ui {
+        self.launch_with(self.setup(), Harness::builder().with_size(vec2(1300.0, 860.0)))
+    }
+    fn memory(&self) -> Memory {
+        Memory::load(&self.lab.dirs().config)
+    }
+    /// As if the last check was this many hours ago.
+    fn hours_ago(&self, h: i64) {
+        let mut m = self.memory();
+        m.asked = chambre_noire::catalog::now() - h * 3_600_000;
+        m.save(&self.lab.dirs().config).unwrap();
+    }
+    /// Same as below, after a last click: the window may close at the very next frame.
+    fn click_and_close(&self, ui: &mut Ui, label: &str) {
+        ui.h.query_all_by_label(label).find(|n| n.accesskit_node().role() == Role::Button).unwrap().click();
+        self.wait_closing(ui);
+    }
+    /// Until the window closes for good.
+    fn wait_closing(&self, ui: &mut Ui) {
+        let start = Instant::now();
+        while !commands(ui).contains(&ViewportCommand::Close) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", ui.app().updates.stage);
+            std::thread::sleep(Duration::from_millis(2));
+            ui.steps(1);
+        }
+        assert!(self.pending.lock().unwrap().is_none(), "not before the window is closed");
+        eframe::App::on_exit(ui.h.state_mut());
+    }
+}
+
+#[test]
+fn a_new_version_is_announced_once_a_day_and_never_downloaded_alone() {
+    let u = Updated::new();
+    let ui = u.launch();
+    assert!(ui.has(&format!("Chambre noire {} est disponible.", newer())) && ui.text("Recadrage plus rapide.") && ui.has(CLICK));
+    assert_eq!(u.site.count(), 2, "the announcement and its signature");
+    drop(ui);
+    // Shown again without asking again.
+    let mut ui = u.launch();
+    assert!(ui.has(CLICK) && u.site.count() == 2);
+    ui.click("Nouveautés");
+    assert!(ui.text("Les vignettes des portraits sont droites."));
+    ui.click("Plus tard");
+    assert!(!ui.has(CLICK));
+    drop(ui);
+    let ui = u.launch();
+    assert!(!ui.has(CLICK) && u.site.count() == 2);
+    drop(ui);
+    u.hours_ago(23);
+    drop(u.launch());
+    assert_eq!(u.site.count(), 2);
+    u.hours_ago(24);
+    let mut ui = u.launch();
+    assert!(ui.has(CLICK) && u.site.count() == 4);
+    ui.click("Ignorer");
+    drop(ui);
+    u.hours_ago(48);
+    let mut ui = u.launch();
+    assert!(!ui.has(CLICK) && u.site.count() == 6);
+    // Still within reach in the preferences.
+    ui.click("Préférences");
+    assert!(ui.text(&format!("La version {} est disponible.", newer())));
+    ui.click("Fermer");
+    // An even newer one is announced.
+    let v = Version(newer().0, newer().1 + 1, 0);
+    u.site.publish(v, zip(&entries("new")));
+    u.hours_ago(48);
+    drop(ui);
+    assert!(u.launch().has(CLICK));
+    assert_eq!(releases::whose(&u.app()), "old");
+}
+
+#[test]
+fn without_the_check_nothing_is_asked() {
+    let u = Updated::new();
+    let (mut p, _) = Prefs::load(&u.lab.dirs().config);
+    assert!(p.updates, "on at first");
+    p.updates = false;
+    p.save(&u.lab.dirs().config).unwrap();
+    let mut ui = u.launch();
+    ui.steps(20);
+    assert!(u.site.count() == 0 && u.memory() == Memory::default() && !ui.has(CLICK));
+    // Only when the user asks.
+    ui.click("Préférences");
+    ui.scroll_to("Vérifier maintenant");
+    ui.click("Vérifier maintenant");
+    ui.wait("the answer", |a| !a.updates.checking);
+    assert!(u.site.count() == 2 && ui.text("Vérifié le") && ui.has(CLICK));
+    ui.click("Chercher une nouvelle version au démarrage");
+    ui.steps(3);
+    assert!(Prefs::load(&u.lab.dirs().config).0.updates);
+}
+
+#[test]
+fn problems_of_the_site_stay_in_the_preferences() {
+    let u = Updated::new();
+    u.site.answers.lock().unwrap().clear();
+    let mut ui = u.launch();
+    assert!(ui.app().notices.is_empty() && ui.app().updates.stage == Stage::Idle);
+    ui.click("Préférences");
+    assert!(ui.text("Aucune version n’est publiée pour l’instant."));
+    u.site.publish(newer(), zip(&entries("new")));
+    u.site.put("update.json.sig", [0; 64]);
+    ui.scroll_to("Vérifier maintenant");
+    ui.click("Vérifier maintenant");
+    ui.wait("the answer", |a| !a.updates.checking);
+    assert!(ui.text("n’est pas signée") && !ui.has(CLICK));
+    u.site.publish(Version::current(), zip(&entries("new")));
+    ui.click("Vérifier maintenant");
+    ui.wait("the answer", |a| !a.updates.checking);
+    assert!(ui.text("Vous avez la dernière version."));
+}
+
+#[test]
+fn a_click_downloads_saves_and_closes() {
+    let u = Updated::new();
+    let photo = u.lab.photo("a.dng", 1);
+    let mut ui = u.launch();
+    ui.h.state_mut().open_paths(vec![photo]);
+    ui.wait("the photo", |a| a.editor.ready());
+    ui.settle();
+    let id = ui.photo();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    u.site.hold("nouveau.zip", &gate);
+    let held = gate.lock().unwrap();
+    ui.click(CLICK);
+    ui.wait("the first half", |a| matches!(a.updates.stage, Stage::Downloading(n, _) if n > 0));
+    // Work goes on meanwhile, and can be the last thing done.
+    let c = ui.slider("Exposition").center();
+    ui.press(&[c, c + vec2(8.0, 0.0), c + vec2(20.0, 0.0)]);
+    let e = ui.edit();
+    drop(held);
+    u.wait_closing(&mut ui);
+    let o = u.pending.lock().unwrap().clone().unwrap();
+    assert!(o.to == newer() && o.from == Version::current() && !o.back && o.catalog == u.lab.dirs().catalog && o.folder == Folder(u.app()));
+    drop(ui);
+    assert_eq!(u.lab.edit(id).0, e);
+    assert_eq!((releases::whose(&u.app()), releases::whose(&u.app().join("mise-a-jour/nouveau"))), ("old".into(), "new".into()), "replaced by another program");
+}
+
+#[test]
+fn a_download_is_stopped_or_refused_without_a_trace() {
+    let u = Updated::new();
+    let mut ui = u.launch();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    u.site.hold("nouveau.zip", &gate);
+    let held = gate.lock().unwrap();
+    ui.click(CLICK);
+    ui.wait("the first half", |a| matches!(a.updates.stage, Stage::Downloading(n, _) if n > 0));
+    // The preferences stay within reach meanwhile.
+    ui.click("Préférences");
+    ui.steps(3);
+    assert!(matches!(ui.app().dialogs.first(), Some(Dialog::Preferences)));
+    ui.click("Fermer");
+    ui.click("Annuler");
+    assert!(ui.app().updates.stage == Stage::Idle && ui.has(CLICK));
+    drop(held);
+    // Its thread lets go of the folder.
+    let lock = || std::fs::File::open(u.app().join("mise-a-jour/verrou")).unwrap().try_lock().is_ok();
+    ui.wait("the end of the download", |_| lock());
+    assert!(!u.app().join("mise-a-jour/archive.zip").exists() && ui.app().updates.stage == Stage::Idle);
+    u.site.put("nouveau.zip", "something else");
+    ui.click(CLICK);
+    ui.wait("the refusal", |a| matches!(&a.updates.stage, Stage::Failed(f) if f.kind == Kind::Refused));
+    assert!(ui.text("n’a pas la taille annoncée") && ui.has("Page des versions") && ui.has("Réessayer"));
+    ui.click("Fermer");
+    assert!(ui.app().updates.stage == Stage::Idle && commands(&ui).is_empty());
+    assert_eq!(releases::whose(&u.app()), "old");
+}
+
+#[test]
+fn other_programs_must_be_closed_before_an_update() {
+    let u = Updated::new();
+    let mut ui = u.launch();
+    let other = window_lock(&u.app().join(MAIN));
+    ui.click(CLICK);
+    assert!(ui.text("Fermez d’abord") && ui.text("l’autre fenêtre de Chambre noire") && u.site.count() == 2, "nothing is downloaded yet");
+    ui.steps(3);
+    drop(other);
+    // Opened during the download: it is not downloaded again.
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    u.site.hold("nouveau.zip", &gate);
+    let held = gate.lock().unwrap();
+    ui.click("Réessayer");
+    ui.wait("the first half", |a| matches!(a.updates.stage, Stage::Downloading(n, _) if n > 0));
+    let other = window_lock(&u.app().join(MAIN));
+    drop(held);
+    ui.wait("the message", |a| matches!(&a.updates.stage, Stage::Failed(f) if f.kind == Kind::Busy));
+    let n = u.site.count();
+    drop(other);
+    u.click_and_close(&mut ui, "Réessayer");
+    assert!(u.pending.lock().unwrap().is_some() && u.site.count() == n);
+}
+
+#[test]
+fn an_update_waits_for_the_work_under_way() {
+    let u = Updated::new();
+    let mut ui = u.launch();
+    // Something is being typed.
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    u.site.hold("nouveau.zip", &gate);
+    let held = gate.lock().unwrap();
+    ui.click(CLICK);
+    ui.wait("the first half", |a| matches!(a.updates.stage, Stage::Downloading(n, _) if n > 0));
+    ui.key(Modifiers::NONE, Key::F1);
+    drop(held);
+    ui.wait("the end of the download", |a| a.updates.stage == Stage::Ready);
+    ui.key(Modifiers::NONE, Key::Escape);
+    assert!(ui.text("est prête") && !commands(&ui).contains(&ViewportCommand::Close));
+    u.click_and_close(&mut ui, "Redémarrer");
+    assert!(u.pending.lock().unwrap().is_some());
+}
+
+#[test]
+fn an_update_never_costs_settings_that_cannot_be_saved() {
+    let u = Updated::new();
+    let photo = u.lab.photo("a.dng", 1);
+    let mut ui = u.launch();
+    ui.h.state_mut().open_paths(vec![photo]);
+    ui.wait("the photo", |a| a.editor.ready());
+    ui.settle();
+    let id = ui.photo();
+    u.lab.core(Origin::Mcp).execute(Request::RemoveFromLibrary { photos: vec![id].into(), confirm: true }).unwrap();
+    ui.set("Exposition", 1.0);
+    ui.wait("the message", |a| matches!(a.dialogs.first(), Some(Dialog::SaveFailed { .. })));
+    ui.key(Modifiers::NONE, Key::Escape);
+    ui.click(CLICK);
+    ui.wait("the question", |a| a.updates.staged.is_some() && matches!(a.dialogs.first(), Some(Dialog::SaveFailed { .. })));
+    ui.steps(5);
+    assert!(ui.app().updates.stage == Stage::Ready && ui.app().updates.order.is_none() && !commands(&ui).contains(&ViewportCommand::Close));
+    ui.click("Quitter sans les enregistrer");
+    eframe::App::on_exit(ui.h.state_mut());
+    assert!(u.pending.lock().unwrap().is_none(), "leaving is not installing");
+}
+
+#[test]
+fn a_program_that_cannot_be_replaced_says_so() {
+    let u = Updated::new();
+    let mut ui = u.launch_with(Setup { trial: false, ..u.setup() }, Harness::builder().with_size(vec2(1300.0, 860.0)));
+    assert!(ui.text("est disponible") && ui.text("dossier temporaire") && ui.has("Page des versions") && !ui.has(CLICK));
+    ui.click("Préférences");
+    assert!(!ui.has(CLICK));
+}
+
+/// Files as an update leaves them once the new version is in place.
+fn on_trial(u: &Updated, state: &str) {
+    let work = u.app().join("mise-a-jour");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("essai"), b"").unwrap();
+    let j = serde_json::json!({ "format": 1, "state": state, "from": "0.0.1", "to": Version::current(), "catalog": u.lab.dirs().catalog, "catalog_version": null, "args": [], "tries": 1, "asked": false, "reason": null, "added": [], "begun": false });
+    std::fs::write(work.join("journal.json"), j.to_string()).unwrap();
+}
+
+#[test]
+fn a_new_version_says_that_it_works_once_the_library_is_open() {
+    let u = Updated::new();
+    on_trial(&u, "trying");
+    // The previous application watches.
+    let supervisor = std::fs::File::create(u.app().join("mise-a-jour/verrou")).unwrap();
+    supervisor.lock().unwrap();
+    let trial = u.app().join("mise-a-jour/essai");
+    // It cannot open the library: the user is told, and nothing is confirmed.
+    std::fs::create_dir_all(u.lab.dirs().catalog).unwrap();
+    let db = u.lab.dirs().catalog.join("catalogue.db");
+    std::fs::write(&db, vec![b'x'; 8192]).unwrap();
+    let mut ui = u.launch();
+    ui.steps(5);
+    assert!(trial.exists() && u.app().join("mise-a-jour/attente").exists() && ui.has("Revenir à la version précédente"));
+    std::fs::remove_file(&db).unwrap();
+    ui.click("Réessayer");
+    ui.wait("the library", |a| matches!(a.status, Status::Ready) && a.updates.trial.is_none());
+    assert!(!trial.exists() && !u.app().join("mise-a-jour/attente").exists());
+}
+
+#[test]
+fn the_user_goes_back_from_the_preferences() {
+    let u = Updated::new();
+    let kept = u.app().join("version-precedente");
+    programs(&kept, "older");
+    let about = |catalog: i64| std::fs::write(kept.join("version.json"), serde_json::json!({ "format": 1, "version": "0.0.9", "catalog_version": catalog, "files": PROGRAMS }).to_string()).unwrap();
+    about(4);
+    let mut ui = u.launch();
+    let ask = |ui: &mut Ui| {
+        ui.click("Préférences");
+        ui.scroll_to("Revenir à la version 0.0.9…");
+        ui.click("Revenir à la version 0.0.9…");
+    };
+    // Its library is not there any more.
+    ask(&mut ui);
+    assert!(ui.text("Impossible"));
+    ui.click("Revenir et redémarrer");
+    assert!(ui.app().updates.order.is_none());
+    ui.click("Annuler");
+    ui.click("Fermer");
+    // Nothing is lost when the library did not change.
+    about(5);
+    ask(&mut ui);
+    assert!(ui.text("Votre bibliothèque ne change pas") && !ui.text("n’y est pas"));
+    u.click_and_close(&mut ui, "Revenir et redémarrer");
+    let o = u.pending.lock().unwrap().clone().unwrap();
+    assert!(o.back && o.to == Version(0, 0, 9) && o.from == Version::current());
+}
+
+#[test]
+fn going_back_tells_what_an_older_library_lacks() {
+    let mut u = Updated::new();
+    u.lab = old_library();
+    programs(&u.app(), "old");
+    let kept = u.app().join("version-precedente");
+    programs(&kept, "older");
+    std::fs::write(kept.join("version.json"), r#"{ "format": 1, "version": "0.1.0", "catalog_version": 4, "files": ["PROGRAM"] }"#.replace("PROGRAM", MAIN)).unwrap();
+    let mut ui = u.launch();
+    moved(&mut ui);
+    ui.click("Préférences");
+    ui.scroll_to("Revenir à la version 0.1.0…");
+    ui.click("Revenir à la version 0.1.0…");
+    assert!(ui.text("Ce que vous avez fait depuis n’y est pas") && ui.text("mise de côté"));
+}
+
+#[test]
+fn the_former_version_explains_its_return() {
+    let u = Updated::new();
+    let m = Message { text: "La mise à jour a été annulée.".into(), error: true, refused: Some(newer()) };
+    Folder(u.app()).message(&m);
+    let ui = u.launch();
+    assert!(ui.says("La mise à jour a été annulée."));
+    assert!(u.site.count() == 2 && !ui.has(CLICK), "not offered again by itself");
+    drop(ui);
+    assert!(u.launch().app().notices.is_empty(), "said once");
+}
+
+/// `SHOTS=folder cargo test --test gui -- --ignored captures_of_the_updates`
+#[test]
+#[ignore]
+fn captures_of_the_updates() {
+    let out = PathBuf::from(std::env::var("SHOTS").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let shot = |ui: &mut Ui, name: &str| {
+        ui.steps(40);
+        ui.h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
+    };
+    let fail = |text: &str, kind| Stage::Failed(chambre_noire::update::Failure::new(kind, text));
+    for (w, h) in [(1440.0, 900.0), (940.0, 600.0)] {
+        let u = Updated::new();
+        let kept = u.app().join("version-precedente");
+        programs(&kept, "older");
+        std::fs::write(kept.join("version.json"), serde_json::json!({ "format": 1, "version": "0.2.0", "catalog_version": 5, "files": PROGRAMS }).to_string()).unwrap();
+        for i in 0..6 {
+            u.lab.photo(&format!("{i}.dng"), i);
+        }
+        u.lab.core(Origin::Gui).execute(Request::Import(chambre_noire::import::ImportRequest::in_place(u.lab.path("photos")))).unwrap();
+        let mut ui = u.launch_with(u.setup(), Harness::builder().with_size(vec2(w, h)).with_render_cursor(false).wgpu());
+        ui.wait("the photos", |a| a.library.photos.len() == 6);
+        let size = format!("{w}x{h}");
+        shot(&mut ui, &format!("1-annonce-{size}"));
+        ui.click("Nouveautés");
+        shot(&mut ui, &format!("2-nouveautes-{size}"));
+        ui.click("Nouveautés");
+        for (name, stage) in [
+            ("3-telechargement", Stage::Downloading(12_000_000, 27_000_000)),
+            ("4-prete", Stage::Ready),
+            ("5-fermer", fail("Fermez d’abord, puis réessayez :\n• Claude, qui utilise l’outil MCP de Chambre noire (chambre-noire-mcp)\n• l’autre fenêtre de Chambre noire", Kind::Busy)),
+            ("6-refus", fail("Le fichier téléchargé est abîmé ou a été modifié. Il n’est pas utilisé.", Kind::Refused)),
+        ] {
+            ui.h.state_mut().updates.stage = stage;
+            shot(&mut ui, &format!("{name}-{size}"));
+        }
+        ui.h.state_mut().updates.stage = Stage::Idle;
+        ui.steps(3);
+        ui.click("Préférences");
+        ui.scroll_to("Revenir à la version 0.2.0…");
+        shot(&mut ui, &format!("7-preferences-{size}"));
+        ui.click("Revenir à la version 0.2.0…");
+        shot(&mut ui, &format!("8-revenir-{size}"));
+        drop(ui);
+        let mut ui = u.launch_with(Setup { trial: false, ..u.setup() }, Harness::builder().with_size(vec2(w, h)).with_render_cursor(false).wgpu());
+        shot(&mut ui, &format!("9-ailleurs-{size}"));
+        drop(ui);
+        rusqlite::Connection::open(u.lab.dirs().catalog.join("catalogue.db")).unwrap().pragma_update(None, "user_version", 99).unwrap();
+        shot(&mut u.launch_with(u.setup(), Harness::builder().with_size(vec2(w, h)).with_render_cursor(false).wgpu()), &format!("10-plus-recente-{size}"));
+    }
 }
 
 /// Commands sent to the window by the last frame.

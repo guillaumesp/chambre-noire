@@ -6,6 +6,7 @@ use super::model::mask;
 use super::model::prefs::{Dirs, ExportPrefs, ImportMode, Prefs};
 use super::model::presets::Presets;
 use super::model::tree::{Naming, Reveal, Spot, ancestors};
+use super::model::update::{Stage as UpdateStage, Updates, Updating};
 use super::model::session::{Page, Paste, Section, Session, Step, free_name, paste};
 use super::view::{self, dialogs::Dialog, import, theme};
 use super::work::catalog::{Ask, Catalog, First, Purpose, Settings, approve, confirmed};
@@ -15,8 +16,9 @@ use super::work::load::{Loader, Wanted};
 use super::work::render::{Content, Picture, Render};
 use super::work::task::{self, ExportJob, Outcome, Task};
 use super::work::thumbs::Thumbs;
+use super::work::update::{self, News};
 use super::work::{Event, Out, starting};
-use crate::catalog::backups;
+use crate::catalog::{backups, now};
 use crate::collections::path;
 use crate::core::{Changed, Code, Destination, Error, Id, NodeKind, Photo, Request, Response, Storage, Target};
 use crate::import::ImportRequest;
@@ -24,6 +26,8 @@ use crate::migrate::{self, Kept, Stage};
 use crate::params::{Edit, Mask, Preset, Shape};
 use crate::settings::{Assistant, Backups};
 use crate::sidecar::Flag;
+use crate::update::install::{Order, Place as ProgramPlace, Previous, can_replace};
+use crate::update::Kind;
 use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, TextureHandle, Ui, ViewportCommand};
 use eframe::egui_wgpu::{self, RenderState};
 use eframe::wgpu;
@@ -233,6 +237,8 @@ pub struct Launch {
     pub paths: Vec<PathBuf>,
     /// Replaces the file dialogs in tests.
     pub picker: Option<files::Picker>,
+    /// `None`: never looks for a new version.
+    pub update: Option<Updating>,
 }
 
 pub struct App {
@@ -290,6 +296,7 @@ pub struct App {
     quit_anyway: bool,
     now: f64,
     pub files: Files,
+    pub updates: Updates,
     pub out: Out,
     events: mpsc::Receiver<Event>,
     state: Option<RenderState>,
@@ -301,6 +308,7 @@ pub struct App {
 }
 
 const IMPORT_TASK: &str = "Import";
+const CHECK_TASK: &str = "Vérification de la bibliothèque";
 const STORAGE_TASK: &str = "Changement d’enregistrement";
 
 pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -318,7 +326,7 @@ impl App {
         App::start(ctx, state, launch, First::Open)
     }
 
-    fn start(ctx: &Context, state: Option<RenderState>, launch: Launch, first: First) -> App {
+    fn start(ctx: &Context, state: Option<RenderState>, mut launch: Launch, first: First) -> App {
         theme::apply(ctx);
         // Ctrl with + and - belongs to the image; the size of the interface is a preference.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -338,7 +346,10 @@ impl App {
         let render = Render::start(prefs.renderer.preview.clone(), state.clone(), out.clone(), store);
         let large = Large::start(launch.dirs.catalog.clone(), render.remote(), out.clone());
         let presets = Presets::load(&launch.dirs.presets());
+        let updating = launch.update.take();
+        let message = updating.as_ref().and_then(|u| u.message.clone());
         let mut app = App {
+            updates: Updates::new(updating, &launch.dirs.config),
             library: Library::sorted(prefs.sort),
             saved_prefs: prefs.clone(),
             prefs,
@@ -388,6 +399,13 @@ impl App {
         };
         problem.into_iter().for_each(|p| app.error(p));
         app.report_presets();
+        if let Some(m) = message {
+            app.lasting_notice(m.text);
+            app.notices.last_mut().unwrap().error = m.error;
+        }
+        if app.prefs.updates && app.updates.memory.is_due(now()) {
+            app.check_updates(false);
+        }
         app
     }
 
@@ -462,7 +480,7 @@ impl App {
                 let paths = std::mem::take(&mut self.pending_paths);
                 self.open_paths(paths);
                 // Finds missing files and settings changed while the application was closed.
-                let t = task::library("Vérification de la bibliothèque", self.dirs.catalog.clone(), Request::Refresh, &self.out);
+                let t = task::library(CHECK_TASK, self.dirs.catalog.clone(), Request::Refresh, &self.out);
                 self.tasks.push(t);
                 if to_library {
                     self.moving_after_upgrade = true;
@@ -529,14 +547,14 @@ impl App {
             Event::SaveConflict { photo, name, mine, theirs } => {
                 self.saved(photo);
                 self.unsaved.insert(photo, mine.clone());
-                self.closing = false;
+                self.stay();
                 self.dialogs.retain(|d| !matches!(d, Dialog::Conflict { photo: p, .. } if *p == photo));
                 self.dialogs.insert(0, Dialog::Conflict { photo, name, mine: Box::new(mine), theirs: Box::new(theirs) });
             }
             Event::SaveFailed { photo, mine, message } => {
                 self.saved(photo);
                 self.unsaved.insert(photo, mine);
-                self.closing = false;
+                self.stay();
                 self.dialogs.retain(|d| !matches!(d, Dialog::SaveFailed { .. }));
                 self.dialogs.insert(0, Dialog::SaveFailed { message });
             }
@@ -589,6 +607,7 @@ impl App {
             }
             Event::Picked { purpose, paths } => self.picked(purpose, paths),
             Event::Adapters(a) => self.adapters = Some(a),
+            Event::Update(n) => self.update_news(n),
             Event::Notice(n) => self.error(n),
         }
     }
@@ -1445,12 +1464,139 @@ impl App {
     /// Puts an older catalogue back. Everything on screen comes from the current one: the
     /// application starts anew, or closes unless `reopen`.
     pub fn take_back(&mut self, ctx: &Context, source: PathBuf, reopen: bool) {
-        let launch = Launch { dirs: self.dirs.clone(), paths: vec![], picker: self.files.picker.take() };
+        let launch = Launch { dirs: self.dirs.clone(), paths: vec![], picker: self.files.picker.take(), update: None };
         let new = App::start(ctx, self.state.clone(), launch, First::TakeBack { source, reopen });
-        let old = std::mem::replace(self, new);
+        let mut old = std::mem::replace(self, new);
+        std::mem::swap(&mut self.updates, &mut old.updates);
         // Waits for its last backup, which must not freeze the window.
         let App { catalog, .. } = old;
         std::thread::spawn(move || drop(catalog));
+    }
+
+    // -------------------------------------------------------------- updates
+
+    /// `asked`: by the user, who then gets an answer in any case.
+    pub fn check_updates(&mut self, asked: bool) {
+        let u = &mut self.updates;
+        let Some(setup) = u.setup.clone().filter(|_| !u.checking) else { return };
+        u.memory.asked = now();
+        // Unless it is recorded, every start would ask again.
+        if u.memory.save(&self.dirs.config).is_ok() || asked {
+            u.checking = true;
+            update::check(setup, asked, &self.out);
+        }
+    }
+
+    fn save_update_memory(&mut self) {
+        // Only a reminder: nothing is lost without it.
+        let _ = self.updates.memory.save(&self.dirs.config);
+    }
+
+    fn update_news(&mut self, n: News) {
+        match n {
+            News::Checked { asked, result } => {
+                self.updates.checked(result, asked, now());
+                self.save_update_memory();
+            }
+            News::Progress { id, done, total } if id == self.updates.id => self.updates.stage = UpdateStage::Downloading(done, total),
+            News::Staged { id, result } if id == self.updates.id => match result {
+                Ok(s) => {
+                    self.updates.memory.offer = Some(s.offer.clone());
+                    self.updates.staged = Some(s);
+                    self.updates.stage = UpdateStage::Ready;
+                    // The click asked for it, unless something would be cut short.
+                    if self.can_restart() && self.dialogs.is_empty() {
+                        self.restart_for_update();
+                    }
+                }
+                Err(e) if e.kind == Kind::Cancelled => self.updates.stage = UpdateStage::Idle,
+                Err(e) => self.updates.stage = UpdateStage::Failed(e),
+            },
+            _ => {}
+        }
+    }
+
+    /// Only after a click of the user.
+    pub fn install_update(&mut self) {
+        if self.updates.staged.is_some() {
+            return self.restart_for_update();
+        }
+        let (Some(setup), Some(ProgramPlace::Here(folder))) = (self.updates.setup.clone(), self.updates.place()) else { return };
+        if self.updates.is_working() {
+            return;
+        }
+        if let Err(e) = can_replace(&folder, &mut self.updates.window) {
+            self.updates.stage = UpdateStage::Failed(e);
+            return;
+        }
+        let u = &mut self.updates;
+        u.id += 1;
+        u.cancel = Arc::default();
+        u.stage = UpdateStage::Downloading(0, 0);
+        update::download(setup, folder, u.id, u.cancel.clone(), &self.out);
+    }
+
+    /// Also closes a message about it.
+    pub fn cancel_update(&mut self) {
+        let u = &mut self.updates;
+        u.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        u.id += 1;
+        (u.stage, u.staged, u.order) = (UpdateStage::Idle, None, None);
+    }
+
+    /// `for_good`: this version only shows in the preferences from now on.
+    pub fn postpone_update(&mut self, for_good: bool) {
+        let m = &mut self.updates.memory;
+        match for_good {
+            true => m.ignored = m.offer.as_ref().map(|o| o.version),
+            false => m.later = true,
+        }
+        self.save_update_memory();
+    }
+
+    /// Nothing would be cut short. What is not saved yet is saved first.
+    pub fn can_restart(&self) -> bool {
+        self.waiting_export.is_none() && !self.tasks.iter().any(|t| t.title != CHECK_TASK)
+    }
+
+    pub fn restart_for_update(&mut self) {
+        let to = self.updates.staged.as_ref().map(|s| s.offer.version);
+        if let Some(to) = to.filter(|_| self.can_restart()) {
+            self.close_with(to, false);
+        }
+    }
+
+    pub fn go_back(&mut self, p: &Previous) {
+        if self.can_restart() {
+            self.cancel_update();
+            self.close_with(p.version, true);
+        }
+    }
+
+    /// Saves, closes, and leaves the rest to `main`.
+    fn close_with(&mut self, to: crate::update::Version, back: bool) {
+        let (Some(setup), Some(ProgramPlace::Here(folder))) = (&self.updates.setup, self.updates.known_place()) else { return };
+        let from = setup.current;
+        if let Err(e) = can_replace(&folder, &mut self.updates.window) {
+            self.updates.stage = UpdateStage::Failed(e);
+            return;
+        }
+        self.commit();
+        if !self.unsaved.is_empty() {
+            let message = "Des réglages ne sont pas encore enregistrés.".into();
+            return self.dialog(Dialog::SaveFailed { message });
+        }
+        self.updates.order = Some(Order { folder, from, to, back, catalog: self.dirs.catalog.clone() });
+        self.updates.stage = UpdateStage::Restarting;
+        self.closing = true;
+    }
+
+    /// The window stays open after all.
+    fn stay(&mut self) {
+        self.closing = false;
+        if self.updates.order.take().is_some() {
+            self.updates.stage = if self.updates.staged.is_some() { UpdateStage::Ready } else { UpdateStage::Idle };
+        }
     }
 
     pub fn recover(&mut self, from: crate::catalog::RecoverFrom) {
@@ -1498,12 +1644,14 @@ impl App {
             self.commit();
             if !self.unsaved.is_empty() && self.saving.is_empty() {
                 let message = "Des réglages ne sont pas encore enregistrés.".into();
+                self.stay();
                 self.dialog(Dialog::SaveFailed { message });
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 return;
             }
-            if self.tasks.iter().any(|t| t.title != "Vérification de la bibliothèque") || self.waiting_export.is_some() {
+            if self.tasks.iter().any(|t| t.title != CHECK_TASK) || self.waiting_export.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.stay();
                 self.dialog(Dialog::Quit);
                 return;
             }
@@ -1764,6 +1912,10 @@ impl eframe::App for App {
         {
             self.tasks.push(task::start_export(self.dirs.catalog.clone(), job, &self.out));
         }
+        self.updates.observe(matches!(self.status, Status::Ready), matches!(self.status, Status::Failed(_)));
+        if self.updates.trial.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         self.close(ctx);
     }
 
@@ -1779,6 +1931,9 @@ impl eframe::App for App {
             self.ask_import(dropped);
         }
         view::top::show(self, ui, frame);
+        if matches!(self.status, Status::Ready) {
+            self.updates.drawn();
+        }
 
         // The gesture of this frame is complete: records it if it is over.
         let down = ctx.input(|i| i.pointer.any_down());
@@ -1814,5 +1969,6 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.commit(); // the thread of the catalogue finishes its saves before it stops
         self.tasks.iter().for_each(Task::cancel);
+        self.updates.leave();
     }
 }

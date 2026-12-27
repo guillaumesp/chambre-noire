@@ -147,6 +147,8 @@ pub struct Prefs {
     pub sort: Sort,
     /// Width of the thumbnails of the library, in points.
     pub thumbnails: f32,
+    /// Looks for a new version of the application at start.
+    pub updates: bool,
     /// DNG files whose changes by other software were already settled, with a digest of those changes.
     pub settled: BTreeMap<String, String>,
 }
@@ -165,6 +167,7 @@ impl Default for Prefs {
             open_groups: BTreeSet::new(),
             sort: Sort::default(),
             thumbnails: 180.0,
+            updates: true,
             settled: BTreeMap::new(),
         }
     }
