@@ -1,0 +1,10 @@
+# Memory limits: linking several test programs at once with full debug information
+# took more than 20 GB and froze the previous environment.
+[build]
+jobs = 4
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

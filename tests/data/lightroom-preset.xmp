@@ -1,0 +1,52 @@
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Synthetic sample">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:PresetType="Normal"
+   crs:Version="19.1"
+   crs:CompatibleVersion="285212672"
+   crs:ProcessVersion="15.4"
+   crs:ParametricShadows="0"
+   crs:ParametricShadowSplit="25"
+   crs:Sharpness="40"
+   crs:SharpenRadius="+1.0"
+   crs:LuminanceSmoothing="0"
+   crs:ColorNoiseReduction="25"
+   crs:HueAdjustmentOrange="-15"
+   crs:HueAdjustmentBlue="-7"
+   crs:SaturationAdjustmentOrange="+21"
+   crs:SaturationAdjustmentBlue="+9"
+   crs:SplitToningShadowHue="0"
+   crs:SplitToningShadowSaturation="0"
+   crs:ColorGradeBlending="50"
+   crs:ToneCurveName2012="Custom"
+   crs:Table_00112233445566778899AABBCCDDEEFF="dummy-data"
+   crs:HasSettings="True">
+   <crs:Name>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">Orange &amp; blue</rdf:li>
+    </rdf:Alt>
+   </crs:Name>
+   <crs:ToneCurvePV2012>
+    <rdf:Seq>
+     <rdf:li>0, 34</rdf:li>
+     <rdf:li>50, 51</rdf:li>
+     <rdf:li>181, 181</rdf:li>
+     <rdf:li>255, 255</rdf:li>
+    </rdf:Seq>
+   </crs:ToneCurvePV2012>
+   <crs:PointColors>
+    <rdf:Seq><rdf:li>-1.000000, -1.000000</rdf:li></rdf:Seq>
+   </crs:PointColors>
+   <crs:LensBlur crs:Version="1" crs:Active="false"/>
+   <crs:FilterList rdf:parseType="Resource">
+    <crs:Filters>
+     <rdf:Seq><rdf:li><rdf:Description crs:Name="" crs:CompressedSettings="00"/></rdf:li></rdf:Seq>
+    </crs:Filters>
+   </crs:FilterList>
+   <crs:Look>
+    <rdf:Description crs:Name="Adobe Color" crs:Amount="1" crs:Exposure2012="+4"/>
+   </crs:Look>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>

@@ -1,0 +1,22 @@
+/target
+/app
+
+# Working notes and personal scripts, kept on the developer's computer.
+/CLAUDE.md
+/LISEZ-MOI.md
+/docs
+/dev
+/.claude
+
+# Never publish photos, libraries, keys or logs.
+*.arw
+*.ARW
+*.dng
+*.DNG
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.pem
+.env*
+*.log
