@@ -702,11 +702,13 @@ fn several_clients_work_together() {
     let l = Lab::new(&[1500; 6]);
     let mut app = l.app();
     let p = ids(&mut app);
+    // Once: only the application writes this file, never several programs together.
+    allow(&l, |a| a.enabled = true);
     std::thread::scope(|s| {
         for n in 0..3 {
             let (l, p) = (&l, &p);
             s.spawn(move || {
-                let mut c = Client::start(l);
+                let mut c = Client::connect(l);
                 for i in 0..10 {
                     c.ok("mark_photos", json!({"photos": {"photos": p}, "add_keywords": [format!("{n}-{i}")]}));
                 }
