@@ -1,6 +1,6 @@
 # Chambre noire
 
-Éditeur de photos RAW et DNG, écrit en Rust, pour Windows et Linux, et bientôt pour Mac. L'interface est en français.
+Éditeur de photos RAW et DNG, écrit en Rust, pour Windows, Linux et Mac. L'interface est en français.
 
 *A RAW and DNG photo editor written in Rust. The interface is in French; code and comments are in English.*
 
@@ -31,7 +31,7 @@ Les programmes sont sur la [page des versions](https://github.com/guillaumesp/ch
 | Windows, processeur ARM | `windows-arm64.zip` |
 | Linux, Intel ou AMD (glibc 2.31 ou plus récente) | `linux-x64.zip` |
 | Linux, ARM 64 bits (glibc 2.31 ou plus récente) | `linux-arm64.zip` |
-| Mac à puce Apple, macOS 12 ou plus récent (non essayée sur un vrai Mac) | `macos-arm64.zip`, à partir de la 0.3.1 |
+| Mac à puce Apple, macOS 12 ou plus récent (non essayée sur un vrai Mac) | `macos-arm64.zip` |
 
 Sous Windows et Linux :
 
@@ -41,7 +41,7 @@ Sous Windows et Linux :
 Les programmes n'ont pas de certificat Windows : au premier lancement, Windows peut afficher un avertissement sur un éditeur inconnu.
 
 ### Sur Mac
-La version 0.3.0 ne contient pas de programme pour Mac : il arrive avec la suivante, la 0.3.1. Les Mac à processeur Intel ne sont pas pris en charge.
+Les Mac à processeur Intel ne sont pas pris en charge.
 
 1. Décompressez le fichier et placez `Chambre noire` dans le dossier Applications avant de l'ouvrir.
 2. Ouvrez-la. L'application n'est pas signée par un compte Apple payant : macOS refuse ce premier lancement. Fermez le message sans la mettre à la corbeille.
