@@ -5,6 +5,7 @@ use super::{adjust, theme};
 use crate::engine::Frame;
 use crate::gui::app::App;
 use crate::gui::editor::{Drag, Tool};
+use crate::gui::model::keys::keys;
 use crate::gui::model::mask::{self, Brush, Handle};
 use crate::gui::model::session::{Page, free_name};
 use crate::gui::model::viewport::Placement;
@@ -270,7 +271,7 @@ fn shape(ui: &mut Ui, shape: &mut Shape, b: &mut Brush, overlay: &mut bool) {
         Shape::Brush { strokes } => {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut b.erase, false, "Peindre");
-                ui.selectable_value(&mut b.erase, true, "Gommer").on_hover_text("Ou maintenez Alt en peignant");
+                ui.selectable_value(&mut b.erase, true, "Gommer").on_hover_text(keys("Ou maintenez Alt en peignant"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(!strokes.is_empty(), egui::Button::new("Tout effacer")).clicked() {
                         strokes.clear();

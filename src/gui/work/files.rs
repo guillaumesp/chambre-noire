@@ -90,11 +90,24 @@ fn select(path: &Path) -> std::ffi::OsString {
     a
 }
 
-#[cfg(not(windows))]
+/// Finder shows the folder with the file selected. A path from [`plain`] is absolute, and
+/// cannot be taken for an option.
+#[cfg(target_os = "macos")]
+fn show(path: &Path) -> std::io::Result<()> {
+    path.metadata()?;
+    run(std::process::Command::new("/usr/bin/open").arg("-R").arg(plain(path)))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn show(path: &Path) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(path);
     dir.metadata()?;
-    let s = std::process::Command::new("xdg-open").arg(dir).status()?;
+    run(std::process::Command::new("xdg-open").arg(dir))
+}
+
+#[cfg(not(windows))]
+fn run(c: &mut std::process::Command) -> std::io::Result<()> {
+    let s = c.status()?;
     if s.success() { Ok(()) } else { Err(std::io::Error::other(s.to_string())) }
 }
 

@@ -96,19 +96,27 @@ fn main() -> std::process::ExitCode {
     };
     let again = again.unwrap_or_default();
     launch.update = Some(Updating { setup, trial, message, window, pending: pending.clone() });
+    let viewport = ViewportBuilder::default()
+        .with_title("Chambre noire")
+        .with_app_id("chambre-noire")
+        .with_inner_size(vec2(1440.0, 900.0))
+        .with_min_inner_size(vec2(940.0, 600.0));
+    // An empty one keeps that of the bundle, instead of the logo of egui in the Dock.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(eframe::egui::IconData::default());
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Chambre noire")
-            .with_app_id("chambre-noire")
-            .with_inner_size(vec2(1440.0, 900.0))
-            .with_min_inner_size(vec2(940.0, 600.0)),
+        viewport,
         wgpu_options: graphics(),
         ..Default::default()
     };
     let run = eframe::run_native(
         "chambre-noire",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, cc.wgpu_render_state.clone(), launch)))),
+        Box::new(|cc| {
+            #[cfg(target_os = "macos")]
+            chambre_noire::gui::work::quit::like_the_window_button(&cc.egui_ctx);
+            Ok(Box::new(App::new(&cc.egui_ctx, cc.wgpu_render_state.clone(), launch)))
+        }),
     );
     // The window is closed and everything is saved: now the programs can be replaced.
     let order = pending.lock().unwrap().take();

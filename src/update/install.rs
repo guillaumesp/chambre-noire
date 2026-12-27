@@ -17,8 +17,10 @@
 //!
 //! The journal is written before each part. Whatever is started after a cut, old or new, sees
 //! it and hands over to the previous application, which goes on from there.
+//!
+//! None of this happens on macOS, see [`by_hand`]: every entry point stops there first.
 use super::package::{self, MAIN, PROGRAMS, files, is_program};
-use super::{Archive, Failure, Kind, Offer, Setup, Version};
+use super::{Archive, Failure, Kind, Offer, Setup, Version, by_hand, platform};
 use crate::catalog::{self, header_version, sync_file};
 use crate::migrate;
 use anyhow::{Context, Result, bail};
@@ -59,10 +61,15 @@ pub enum Place {
     Kept,
     /// The application does not have its usual name.
     Renamed,
+    /// An application of macOS, which the user replaces.
+    Bundle,
 }
 
 impl Place {
     pub fn of(setup: &Setup) -> Place {
+        if by_hand(setup.platform) {
+            return Place::Bundle;
+        }
         let program = &setup.program;
         let Some(dir) = program.parent() else { return Place::ReadOnly };
         if dir.ancestors().take(4).any(|d| d.join("CACHEDIR.TAG").exists()) {
@@ -93,6 +100,7 @@ impl Place {
             Place::Temporary => "Chambre noire est lancée depuis un dossier temporaire. Placez d’abord ses programmes dans un dossier à vous, puis lancez-la depuis là.",
             Place::Kept => "Vous utilisez la version gardée avant une mise à jour. Pour mettre à jour, lancez celle du dossier au-dessus.",
             Place::Renamed => "Le programme a été renommé : il ne peut pas être remplacé tout seul. Téléchargez la nouvelle version.",
+            Place::Bundle => "Sur Mac, Chambre noire ne se remplace pas elle-même. Téléchargez la nouvelle version, quittez Chambre noire, puis mettez la nouvelle à la place de l’ancienne dans le dossier Applications.",
         })
     }
 }
@@ -219,8 +227,12 @@ fn runs(program: &Path) -> bool {
 }
 
 /// Lock shared by the windows of the application, on its own file: it leaves nothing on the
-/// disk. Kept until the program ends, or gives it up to look for the others.
+/// disk. Kept until the program ends, or gives it up to look for the others. `None` where
+/// the application is not replaced: nobody would look at it.
 pub fn window_lock(program: &Path) -> Option<File> {
+    if by_hand(platform()) {
+        return None;
+    }
     let f = File::open(program).ok()?;
     f.try_lock_shared().is_ok().then_some(f)
 }
@@ -361,6 +373,9 @@ impl Folder {
 /// Downloads, checks and unpacks. The programs in use are not touched. `on`: bytes received
 /// so far and in all; returns false to stop.
 pub fn stage(setup: &Setup, folder: &Folder, on: &mut dyn FnMut(u64, u64) -> bool) -> Result<Staged, Failure> {
+    if by_hand(setup.platform) {
+        return Err(not_here());
+    }
     // Asked again: the announcement on screen may be old, and was only kept to be shown.
     let offer = setup.check()?.ok_or_else(|| Failure::refused("La version proposée n’est pas plus récente que celle-ci. Rien n’a été installé."))?;
     let Some(Archive { name, size, sha256 }) = offer.archive.clone() else {
@@ -397,6 +412,10 @@ pub fn stage(setup: &Setup, folder: &Folder, on: &mut dyn FnMut(u64, u64) -> boo
     Ok(Staged { offer, _lock: lock })
 }
 
+fn not_here() -> Failure {
+    Failure::new(Kind::ByHand, Place::Bundle.explanation().unwrap())
+}
+
 /// Before the window closes: what the user can still settle.
 pub fn can_replace(folder: &Folder, window: &mut Option<File>) -> Result<(), Failure> {
     folder.blockers(Some(window))
@@ -413,6 +432,9 @@ fn free_catalog(dir: &Path) -> Result<Option<File>, Failure> {
 /// Once the window is closed: keeps the current programs, writes the journal, and starts the
 /// one that goes on. After an error nothing has changed.
 pub fn hand_over(order: &Order, args: Vec<String>) -> Result<(), Failure> {
+    if by_hand(platform()) {
+        return Err(not_here());
+    }
     let f = &order.folder;
     f.blockers(None)?;
     drop(free_catalog(&order.catalog)?);
@@ -494,7 +516,15 @@ pub enum Start {
 
 /// Before any window. Fast, and changes nothing without an update under way.
 pub fn at_start(program: &Path) -> Start {
+    at_start_on(program, platform())
+}
+
+/// Same, on this kind of computer.
+pub fn at_start_on(program: &Path, platform: Option<&str>) -> Start {
     let run = |message| Start::Run { trial: None, message };
+    if by_hand(platform) {
+        return run(None);
+    }
     let Some(dir) = program.parent() else { return run(None) };
     if dir.file_name().is_some_and(|n| n == PREVIOUS)
         && let Some(above) = dir.parent()

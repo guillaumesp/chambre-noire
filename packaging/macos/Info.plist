@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.guillaumesp.chambre-noire</string>
+	<key>CFBundleName</key>
+	<string>Chambre noire</string>
+	<key>CFBundleDisplayName</key>
+	<string>Chambre noire</string>
+	<key>CFBundleExecutable</key>
+	<string>chambre-noire</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>fr</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>fr</string>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.photography</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Pour lire les photos que vous y choisissez et y enregistrer vos exports.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Pour lire les photos que vous y choisissez et y enregistrer vos exports.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Pour lire les photos que vous y choisissez et y enregistrer vos exports.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Pour lire les photos de vos cartes mémoire et de vos disques externes, et y enregistrer vos exports ou vos sauvegardes.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Pour lire les photos de vos disques en réseau, et y enregistrer vos exports ou vos sauvegardes.</string>
+</dict>
+</plist>

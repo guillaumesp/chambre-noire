@@ -88,3 +88,20 @@ pub fn config_dir(catalog: &Path) -> PathBuf {
         _ => catalog.parent().unwrap_or(catalog).join("preferences"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The catalogue is moved, listed and replaced as a whole: nothing else lives in its folder.
+    #[test]
+    fn the_catalogue_and_the_preferences_never_share_a_folder() {
+        let catalog = crate::catalog::default_dir().unwrap();
+        let config = config_dir(&catalog);
+        assert!(!config.starts_with(&catalog) && !catalog.starts_with(&config), "{catalog:?} {config:?}");
+        assert_eq!(Some(config.as_path()), Preset::dir().parent());
+        if cfg!(target_os = "macos") {
+            assert!(config.ends_with("Library/Application Support/chambre-noire/preferences") && catalog.with_file_name("preferences") == config);
+        }
+    }
+}

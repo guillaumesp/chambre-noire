@@ -6,6 +6,7 @@ use crate::catalog::fold;
 use crate::collections::{branch, path};
 use crate::core::{Changed, Deletion, Id, Leaving, NodeKind, Photo, Request, Storage, StorageReport};
 use crate::gui::app::App;
+use crate::gui::model::keys::keys;
 use crate::gui::model::prefs::{ExportPrefs, connection};
 use crate::gui::model::session::Step;
 use crate::gui::model::tree::{Spot, refusal};
@@ -710,7 +711,10 @@ fn claude(app: &mut App, ui: &mut Ui, frame: &eframe::Frame) {
         ui.add_space(6.0);
         let safety = app.safety();
         let program = files::plain(&safety.server);
-        if safety.server_found {
+        if program.to_string_lossy().contains("/AppTranslocation/") {
+            // macOS runs it from a place that changes each time, until the user moves it.
+            ui.add(egui::Label::new("Pour connecter Claude, placez d’abord Chambre noire dans le dossier Applications, puis ouvrez-la depuis là.").wrap());
+        } else if safety.server_found {
             let dirs = crate::gui::model::prefs::Dirs { catalog: files::plain(&app.dirs.catalog), ..app.dirs.clone() };
             let command = connection(&program, &dirs);
             ui.label("Pour connecter Claude Code, lancez une fois dans un terminal\u{a0}:");
@@ -882,7 +886,7 @@ fn shortcuts(ui: &mut Ui) {
         for (i, half) in KEYS.chunks(KEYS.len().div_ceil(2)).enumerate() {
             Grid::new(("raccourcis", i)).num_columns(2).spacing([12.0, 5.0]).show(ui, |ui| {
                 for (k, what) in half {
-                    ui.label(RichText::new(*k).color(theme::BRIGHT));
+                    ui.label(RichText::new(keys(k)).color(theme::BRIGHT));
                     ui.label(*what);
                     ui.end_row();
                 }

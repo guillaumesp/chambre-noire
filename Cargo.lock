@@ -709,6 +709,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "image",
+ "objc2 0.6.5",
  "pollster",
  "rawler",
  "rayon",

@@ -1997,3 +1997,39 @@ fn single_files_are_added_in_place_and_looked_up_afterwards() {
         r => panic!("{r:?}"),
     }
 }
+
+/// Volumes of a Mac usually ignore case and the way accents are written: paths are compared as
+/// the disk holds them, see `catalog::path_key`.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_photo_has_one_identity_however_its_path_is_typed() {
+    let l = Lab::new();
+    l.photos("Photos d’\u{c9}t\u{e9}", 2);
+    let mut c = l.core(Origin::Gui);
+    assert_eq!(import(&mut c, ImportRequest::in_place(l.path("Photos d’\u{c9}t\u{e9}"))).added.len(), 2);
+    let mut tried = 0;
+    for name in ["photos D’\u{e9}T\u{c9}", "Photos d’E\u{301}te\u{301}"] {
+        let typed = l.dir.path().join(name);
+        if !typed.exists() {
+            eprintln!("skipped: this volume tells {name} apart");
+            continue;
+        }
+        tried += 1;
+        let r = import(&mut c, ImportRequest { skip_duplicates: false, ..ImportRequest::in_place(&typed) });
+        assert_eq!((r.added.len(), r.already.len()), (0, 2), "{r:?}");
+        let file = typed.join("dsc0.arw");
+        match c.execute(Request::AddFiles { paths: vec![file] }).unwrap() {
+            Response::FilesAdded { photos, failed, .. } => assert!(photos.len() == 1 && failed.is_empty(), "{failed:?}"),
+            r => panic!("{r:?}"),
+        }
+        assert_eq!(ids(&mut c).len(), 2);
+    }
+    eprintln!("{tried} other spellings tried");
+}
+
+/// `SAMPLE_DNG=file cargo test --test library -- --ignored a_photo_to_try_the_programs_with`
+#[test]
+#[ignore = "only writes a photo, for packaging/macos/smoke.sh"]
+fn a_photo_to_try_the_programs_with() {
+    std::fs::write(std::env::var_os("SAMPLE_DNG").unwrap(), common::dng(&Default::default())).unwrap();
+}

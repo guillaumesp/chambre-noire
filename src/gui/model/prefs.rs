@@ -220,6 +220,16 @@ mod tests {
         assert!(message.unwrap().contains("illisibles"));
     }
 
+    /// The programs of a Mac are inside an application whose name has a space.
+    #[test]
+    fn the_connection_command_quotes_paths() {
+        let program = Path::new("/Applications/Chambre noire.app/Contents/MacOS/chambre-noire-mcp");
+        let usual = Dirs::user().unwrap();
+        assert_eq!(connection(program, &usual), format!("claude mcp add --scope user chambre-noire -- '{}'", program.display()));
+        let other = connection(program, &Dirs::below(Path::new("/Mes photos")));
+        assert!(other.contains("-e 'CHAMBRE_NOIRE_DIR=/Mes photos' -- '/Applications/"), "{other}");
+    }
+
     #[test]
     fn export_needs_a_folder_and_a_valid_suffix() {
         let mut e = ExportPrefs::default();

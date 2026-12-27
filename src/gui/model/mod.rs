@@ -1,6 +1,7 @@
 pub mod crop;
 pub mod curve;
 pub mod histogram;
+pub mod keys;
 pub mod library;
 pub mod mask;
 pub mod prefs;

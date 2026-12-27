@@ -156,6 +156,6 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic(path, |t| {
         let mut f = std::fs::File::create(t)?;
         std::io::Write::write_all(&mut f, bytes)?;
-        Ok(f.sync_all()?)
+        Ok(crate::catalog::sync(&f)?)
     })
 }

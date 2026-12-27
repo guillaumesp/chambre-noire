@@ -177,8 +177,16 @@ pub fn platform() -> Option<&'static str> {
         ("windows", "x86_64") => "windows-x64",
         ("linux", "aarch64") => "linux-arm64",
         ("linux", "x86_64") => "linux-x64",
+        ("macos", "aarch64") => "macos-arm64",
         _ => return None,
     })
+}
+
+/// Where the user replaces the application. macOS watches those that change themselves, and a
+/// change inside an `.app` breaks its signature: nothing is ever written there. Whatever
+/// `platform` says, a program made for macOS never replaces itself.
+pub fn by_hand(platform: Option<&str>) -> bool {
+    cfg!(target_os = "macos") || platform.is_some_and(|p| p.starts_with("macos-"))
 }
 
 /// Checks the signature, then reads. In this order: whoever cannot sign cannot reach the

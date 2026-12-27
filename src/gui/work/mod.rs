@@ -1,6 +1,8 @@
 //! Work done away from the interface thread. Each thread reports through [`Event`].
 pub mod catalog;
 pub mod files;
+#[cfg(target_os = "macos")]
+pub mod quit;
 pub mod large;
 pub mod load;
 pub mod render;

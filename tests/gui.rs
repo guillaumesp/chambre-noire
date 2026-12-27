@@ -750,9 +750,22 @@ fn lamp(image: &image::RgbaImage, r: Rect) -> usize {
     (r.top() as u32..r.bottom() as u32).flat_map(|y| (r.left() as u32..r.right() as u32).map(move |x| (x, y))).filter(|p| lit(p.0, p.1)).count()
 }
 
+/// The Macs of GitHub may have no graphics card at all, not even emulated.
+#[cfg(feature = "gpu")]
+fn no_drawing() -> bool {
+    let none = cfg!(target_os = "macos") && chambre_noire::renderer::adapters().is_empty();
+    if none {
+        eprintln!("no graphics card, not even emulated: nothing checked");
+    }
+    none
+}
+
 #[test]
 #[cfg(feature = "gpu")]
 fn changed_zones_and_tabs_are_marked_and_the_tab_is_kept() {
+    if no_drawing() {
+        return;
+    }
     let lab = Lab::new();
     let b = Harness::builder().with_size(vec2(1300.0, 860.0)).with_render_cursor(false).wgpu();
     let mut ui = lab.launch_with(&[&lab.photo("a.dng", 1), &lab.photo("b.dng", 2)], None, b);
@@ -1874,6 +1887,9 @@ fn a_missing_photo_does_not_stop_browsing() {
 #[test]
 #[cfg(feature = "gpu")]
 fn the_large_view_shows_the_edits() {
+    if no_drawing() {
+        return;
+    }
     let lab = Lab::new();
     let ids = library_of_cards(&lab);
     lab.change_elsewhere(ids[1], exposure(-3.0));
@@ -2641,6 +2657,9 @@ struct Updated {
 }
 
 const CLICK: &str = "Installer et redémarrer";
+const PAGE: &str = "Page des versions";
+/// What the announcement of a new version leads to on this computer.
+const OFFERED: &str = if cfg!(target_os = "macos") { PAGE } else { CLICK };
 
 impl Updated {
     fn new() -> Updated {
@@ -2699,31 +2718,31 @@ impl Updated {
 fn a_new_version_is_announced_once_a_day_and_never_downloaded_alone() {
     let u = Updated::new();
     let ui = u.launch();
-    assert!(ui.has(&format!("Chambre noire {} est disponible.", newer())) && ui.text("Recadrage plus rapide.") && ui.has(CLICK));
+    assert!(ui.has(&format!("Chambre noire {} est disponible.", newer())) && ui.text("Recadrage plus rapide.") && ui.has(OFFERED));
     assert_eq!(u.site.count(), 2, "the announcement and its signature");
     drop(ui);
     // Shown again without asking again.
     let mut ui = u.launch();
-    assert!(ui.has(CLICK) && u.site.count() == 2);
+    assert!(ui.has(OFFERED) && u.site.count() == 2);
     ui.click("Nouveautés");
     assert!(ui.text("Les vignettes des portraits sont droites."));
     ui.click("Plus tard");
-    assert!(!ui.has(CLICK));
+    assert!(!ui.has(OFFERED));
     drop(ui);
     let ui = u.launch();
-    assert!(!ui.has(CLICK) && u.site.count() == 2);
+    assert!(!ui.has(OFFERED) && u.site.count() == 2);
     drop(ui);
     u.hours_ago(23);
     drop(u.launch());
     assert_eq!(u.site.count(), 2);
     u.hours_ago(24);
     let mut ui = u.launch();
-    assert!(ui.has(CLICK) && u.site.count() == 4);
+    assert!(ui.has(OFFERED) && u.site.count() == 4);
     ui.click("Ignorer");
     drop(ui);
     u.hours_ago(48);
     let mut ui = u.launch();
-    assert!(!ui.has(CLICK) && u.site.count() == 6);
+    assert!(!ui.has(OFFERED) && u.site.count() == 6);
     // Still within reach in the preferences.
     ui.click("Préférences");
     assert!(ui.text(&format!("La version {} est disponible.", newer())));
@@ -2733,7 +2752,7 @@ fn a_new_version_is_announced_once_a_day_and_never_downloaded_alone() {
     u.site.publish(v, zip(&entries("new")));
     u.hours_ago(48);
     drop(ui);
-    assert!(u.launch().has(CLICK));
+    assert!(u.launch().has(OFFERED));
     assert_eq!(releases::whose(&u.app()), "old");
 }
 
@@ -2746,13 +2765,13 @@ fn without_the_check_nothing_is_asked() {
     p.save(&u.lab.dirs().config).unwrap();
     let mut ui = u.launch();
     ui.steps(20);
-    assert!(u.site.count() == 0 && u.memory() == Memory::default() && !ui.has(CLICK));
+    assert!(u.site.count() == 0 && u.memory() == Memory::default() && !ui.has(OFFERED));
     // Only when the user asks.
     ui.click("Préférences");
     ui.scroll_to("Vérifier maintenant");
     ui.click("Vérifier maintenant");
     ui.wait("the answer", |a| !a.updates.checking);
-    assert!(u.site.count() == 2 && ui.text("Vérifié le") && ui.has(CLICK));
+    assert!(u.site.count() == 2 && ui.text("Vérifié le") && ui.has(OFFERED));
     ui.click("Chercher une nouvelle version au démarrage");
     ui.steps(3);
     assert!(Prefs::load(&u.lab.dirs().config).0.updates);
@@ -2779,6 +2798,7 @@ fn problems_of_the_site_stay_in_the_preferences() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_click_downloads_saves_and_closes() {
     let u = Updated::new();
     let photo = u.lab.photo("a.dng", 1);
@@ -2806,6 +2826,7 @@ fn a_click_downloads_saves_and_closes() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_download_is_stopped_or_refused_without_a_trace() {
     let u = Updated::new();
     let mut ui = u.launch();
@@ -2836,6 +2857,7 @@ fn a_download_is_stopped_or_refused_without_a_trace() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn other_programs_must_be_closed_before_an_update() {
     let u = Updated::new();
     let mut ui = u.launch();
@@ -2860,6 +2882,7 @@ fn other_programs_must_be_closed_before_an_update() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn an_update_waits_for_the_work_under_way() {
     let u = Updated::new();
     let mut ui = u.launch();
@@ -2879,6 +2902,7 @@ fn an_update_waits_for_the_work_under_way() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn an_update_never_costs_settings_that_cannot_be_saved() {
     let u = Updated::new();
     let photo = u.lab.photo("a.dng", 1);
@@ -2901,12 +2925,48 @@ fn an_update_never_costs_settings_that_cannot_be_saved() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_program_that_cannot_be_replaced_says_so() {
     let u = Updated::new();
     let mut ui = u.launch_with(Setup { trial: false, ..u.setup() }, Harness::builder().with_size(vec2(1300.0, 860.0)));
     assert!(ui.text("est disponible") && ui.text("dossier temporaire") && ui.has("Page des versions") && !ui.has(CLICK));
     ui.click("Préférences");
     assert!(!ui.has(CLICK));
+}
+
+/// Announced like elsewhere, but the user downloads it and puts it in place.
+#[test]
+fn a_mac_leads_to_the_page_of_the_versions() {
+    let u = Updated::new();
+    let here = chambre_noire::update::platform().unwrap();
+    u.site.sign(&releases::manifest(newer(), "nouveau.zip", b"x").replace(here, "macos-arm64"));
+    // Never offered there, even if it is found.
+    let kept = u.app().join("version-precedente");
+    programs(&kept, "older");
+    std::fs::write(kept.join("version.json"), serde_json::json!({ "format": 1, "version": "0.0.9", "catalog_version": 5, "files": PROGRAMS }).to_string()).unwrap();
+    let files = || std::fs::read_dir(u.app()).unwrap().count();
+    let before = files();
+    let mut ui = u.launch_with(Setup { platform: Some("macos-arm64"), ..u.setup() }, Harness::builder().with_size(vec2(1300.0, 860.0)));
+    assert!(ui.text("est disponible") && ui.text("dossier Applications") && !ui.has(CLICK));
+    ui.h.get_by_label(PAGE).click();
+    let mut opened = vec![];
+    for _ in 0..4 {
+        ui.h.step();
+        for c in &ui.h.output().platform_output.commands {
+            if let eframe::egui::OutputCommand::OpenUrl(o) = c {
+                opened.push(o.url.clone());
+            }
+        }
+    }
+    assert_eq!(opened, [chambre_noire::update::RELEASES]);
+    // Nothing starts, even if it is asked for.
+    ui.h.state_mut().install_update();
+    ui.steps(3);
+    assert!(ui.app().updates.stage == Stage::Idle && u.site.count() == 2);
+    ui.click("Préférences");
+    ui.scroll_to("Vérifier maintenant");
+    assert!(!ui.has(CLICK) && !ui.text("Revenir à la version"));
+    assert_eq!((files(), releases::whose(&u.app())), (before, "old".into()));
 }
 
 /// Files as an update leaves them once the new version is in place.
@@ -2919,6 +2979,7 @@ fn on_trial(u: &Updated, state: &str) {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_new_version_says_that_it_works_once_the_library_is_open() {
     let u = Updated::new();
     on_trial(&u, "trying");
@@ -2940,6 +3001,7 @@ fn a_new_version_says_that_it_works_once_the_library_is_open() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn the_user_goes_back_from_the_preferences() {
     let u = Updated::new();
     let kept = u.app().join("version-precedente");
@@ -2969,6 +3031,7 @@ fn the_user_goes_back_from_the_preferences() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn going_back_tells_what_an_older_library_lacks() {
     let mut u = Updated::new();
     u.lab = old_library();
@@ -2985,6 +3048,7 @@ fn going_back_tells_what_an_older_library_lacks() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn the_former_version_explains_its_return() {
     let u = Updated::new();
     let m = Message { text: "La mise à jour a été annulée.".into(), error: true, refused: Some(newer()) };
@@ -3106,6 +3170,9 @@ fn the_graphics_card_can_be_tried_again_after_a_failure() {
 #[test]
 #[cfg(feature = "gpu")]
 fn images_left_on_the_graphics_card_have_the_same_colours() {
+    if no_drawing() {
+        return;
+    }
     use chambre_noire::gui::{app::graphics, editor::Texture};
     let look = |mode: Mode| {
         let lab = Lab::new();
@@ -3146,6 +3213,9 @@ fn images_left_on_the_graphics_card_have_the_same_colours() {
 #[test]
 #[cfg(feature = "gpu")]
 fn whites_and_blacks_are_visible_on_screen() {
+    if no_drawing() {
+        return;
+    }
     use chambre_noire::gui::app::graphics;
     for mode in [Mode::Cpu, Mode::Gpu] {
         let lab = Lab::new();

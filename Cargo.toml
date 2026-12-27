@@ -39,6 +39,10 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.7", features = ["fs"] }
 
+# Same version as the other libraries: only to answer when the system asks to quit.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.5", optional = true }
+
 [target.'cfg(not(windows))'.dependencies]
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
@@ -46,7 +50,7 @@ ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-pro
 [features]
 default = ["gui", "gpu", "mcp"]
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
-gui = ["dep:eframe", "dep:rfd", "dep:ed25519-dalek", "dep:rustls", "dep:sha2", "dep:ureq", "dep:zip"]
+gui = ["dep:eframe", "dep:rfd", "dep:ed25519-dalek", "dep:objc2", "dep:rustls", "dep:sha2", "dep:ureq", "dep:zip"]
 mcp = ["dep:rmcp", "dep:tokio"]
 
 [profile.release]

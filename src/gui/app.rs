@@ -1,6 +1,7 @@
 //! The application: receives events from the threads, and applies the commands of the views.
 use super::editor::{Compare, Editor, Tool, upload};
 use super::model::histogram::Histogram;
+use super::model::keys::{RightClick, keys};
 use super::model::library::{Library, Mark, Place};
 use super::model::mask;
 use super::model::prefs::{Dirs, ExportPrefs, ImportMode, Prefs};
@@ -250,6 +251,7 @@ pub struct App {
     pub library: Library,
     /// Where the edits are kept, once known.
     pub storage: Option<Storage>,
+    right_click: RightClick,
     /// What the preferences show of the folders, read when they open.
     pub safety: Option<Safety>,
     /// The edits are moving to the library because of an upgrade, not of the user.
@@ -356,6 +358,7 @@ impl App {
             status: Status::Opening,
             tab: Tab::Library,
             storage: None,
+            right_click: RightClick::default(),
             safety: None,
             moving_after_upgrade: false,
             film: Film::default(),
@@ -1181,7 +1184,7 @@ impl App {
         {
             self.render.thumbnail(photo, src.clone(), s.step.edit);
         }
-        self.notice("Réglages modifiés par un autre programme. Ctrl+Z revient aux vôtres.");
+        self.notice(keys("Réglages modifiés par un autre programme. Ctrl+Z revient aux vôtres."));
     }
 
     fn settled_key(&self) -> String {
@@ -1899,6 +1902,12 @@ fn digit(ctx: &Context) -> Option<u8> {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
+        if cfg!(target_os = "macos") {
+            self.right_click.translate(&mut input.events);
+        }
+    }
+
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.now = ctx.input(|i| i.time);
         self.receive(ctx);

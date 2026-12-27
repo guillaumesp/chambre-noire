@@ -225,7 +225,10 @@ pub fn local_date(at: i64) -> String {
 
 /// Default location, one per user and machine.
 pub fn default_dir() -> Result<PathBuf> {
-    Ok(dirs::data_local_dir().context("dossier de données introuvable")?.join("chambre-noire"))
+    let own = dirs::data_local_dir().context("dossier de données introuvable")?.join("chambre-noire");
+    // macOS has a single folder for the data and the settings of an application: each gets its
+    // own inside, named like everywhere a folder is given. See `Preset::dir`.
+    Ok(if cfg!(target_os = "macos") { own.join("catalogue") } else { own })
 }
 
 /// Lower case without accents, for searches.
@@ -251,6 +254,11 @@ pub fn fold(s: &str) -> String {
 }
 
 /// Identity of a path: Windows ignores case and accepts both separators.
+///
+/// Not macOS, though its volumes usually ignore case too: paths come from `import::absolute`,
+/// and `canonicalize` gives there the name as the disk holds it, case and accents included,
+/// whatever was typed. One file then has one key, and two photos of a volume that does tell
+/// `DSC1.ARW` from `dsc1.arw` are never taken for one another.
 pub fn path_key(path: &str, windows: bool) -> String {
     if windows { path.replace('/', "\\").to_lowercase() } else { path.to_owned() }
 }
@@ -441,6 +449,10 @@ fn prepare(conn: &Connection, dir: &Path) -> Result<()> {
     conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
     // FULL: a committed change survives a power cut, sidecars can be restored from it.
     conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
+    if cfg!(target_os = "macos") {
+        // Without it, what is written there may still be in the cache of the disk.
+        conn.execute_batch("PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;")?;
+    }
     if new {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(SCHEMA)?;
@@ -517,7 +529,22 @@ pub(crate) fn new_stamp(conn: &Connection) -> Result<String> {
 }
 
 pub(crate) fn sync_file(p: &Path) -> Result<()> {
-    Ok(File::options().write(true).open(p)?.sync_all()?)
+    Ok(sync(&File::options().write(true).open(p)?)?)
+}
+
+/// Makes a file or a folder last on the disk. On macOS `sync_all` also asks the disk to empty
+/// its own cache, which some volumes refuse (network, other formats): what the system can do
+/// there is then enough, rather than an error on each photo copied.
+pub(crate) fn sync(f: &File) -> std::io::Result<()> {
+    let r = f.sync_all();
+    #[cfg(target_os = "macos")]
+    if let Err(e) = &r {
+        use rustix::io::Errno;
+        if matches!(Errno::from_io_error(e), Some(Errno::NOTSUP | Errno::OPNOTSUPP | Errno::NOTTY | Errno::INVAL)) {
+            return Ok(rustix::fs::fsync(f)?);
+        }
+    }
+    r
 }
 
 /// How long a copy to the second folder may hold up the rest.

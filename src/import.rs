@@ -619,7 +619,7 @@ fn copy_verified(source: &Path, dir: &Path, name: &str, go_on: &mut dyn FnMut() 
         }
     }
     to.set_modified(modified)?;
-    to.sync_all()?;
+    catalog::sync(&to)?;
     drop(to);
     let hash = hash.finalize().to_hex().to_string();
     if media::full_hash(&tmp.0)? != hash {
@@ -639,7 +639,7 @@ fn copy_verified(source: &Path, dir: &Path, name: &str, go_on: &mut dyn FnMut() 
             return Err(e.into());
         }
         #[cfg(unix)]
-        File::open(dir)?.sync_all()?;
+        catalog::sync(&File::open(dir)?)?;
         return Ok(Some((p, hash)));
     }
     unreachable!()

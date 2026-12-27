@@ -260,7 +260,7 @@ fn replace(dir: &Path, old: Connection, new: &Path, on: OnStage) -> Result<()> {
     on(Stage::Replace)?;
     std::fs::rename(new, dir.join(FILE)).context("mise en place du nouveau catalogue")?;
     #[cfg(unix)]
-    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    let _ = std::fs::File::open(dir).and_then(|d| catalog::sync(&d));
     // In place: nothing can be a failure any more.
     let _ = on(Stage::Done);
     Ok(())
@@ -458,7 +458,14 @@ pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     (ok != 0).then_some(n)
 }
 
-#[cfg(unix)]
+/// Not the POSIX call, which counts blocks on 32 bits there.
+#[cfg(target_os = "macos")]
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
+    let s = rustix::fs::statfs(dir).ok()?;
+    Some(s.f_bavail * u64::from(s.f_bsize))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     let s = rustix::fs::statvfs(dir).ok()?;
     Some(s.f_bavail * s.f_frsize)

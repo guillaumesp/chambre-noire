@@ -5,6 +5,7 @@ use super::{adjust, dialogs, filmstrip, library, presets, theme, update, viewer}
 use crate::catalog::RecoverFrom;
 use crate::core::Code;
 use crate::gui::app::{App, NoticeAct, Status, Tab};
+use crate::gui::model::keys::keys;
 use crate::gui::work::files;
 use crate::migrate::{self, Stage};
 use eframe::egui::{self, Align, Align2, CentralPanel, Frame, Layout, Margin, Panel, RichText, Sense, Stroke, Ui, WidgetInfo, Role, pos2, vec2};
@@ -57,13 +58,13 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
             app.tab = Tab::Edition;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Préférences").on_hover_text("Préférences (Ctrl+,)").clicked() {
+            if ui.button("Préférences").on_hover_text(keys("Préférences (Ctrl+,)")).clicked() {
                 app.dialog(dialogs::Dialog::Preferences);
             }
-            if ui.button("Exporter…").on_hover_text("Exporter (Ctrl+E)").clicked() {
+            if ui.button("Exporter…").on_hover_text(keys("Exporter (Ctrl+E)")).clicked() {
                 app.ask_export();
             }
-            if ui.button("Importer…").on_hover_text("Ajouter des photos à la bibliothèque (Ctrl+O)").clicked() {
+            if ui.button("Importer…").on_hover_text(keys("Ajouter des photos à la bibliothèque (Ctrl+O)")).clicked() {
                 app.ask_import(vec![]);
             }
             tasks(app, ui);
@@ -423,10 +424,10 @@ pub fn image_bar(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
         }
         let (undo, redo) = app.editor.session.as_ref().map_or((false, false), |s| (s.can_undo(), s.can_redo()));
-        if ui.add_enabled_ui(ready && undo, |ui| icons::button(ui, Icon::Undo, "Annuler", false, "Ctrl+Z")).inner.clicked() {
+        if ui.add_enabled_ui(ready && undo, |ui| icons::button(ui, Icon::Undo, "Annuler", false, &keys("Ctrl+Z"))).inner.clicked() {
             app.undo();
         }
-        if ui.add_enabled_ui(ready && redo, |ui| icons::button(ui, Icon::Redo, "Rétablir", false, "Ctrl+Maj+Z")).inner.clicked() {
+        if ui.add_enabled_ui(ready && redo, |ui| icons::button(ui, Icon::Redo, "Rétablir", false, &keys("Ctrl+Maj+Z"))).inner.clicked() {
             app.redo();
         }
         ui.add_space(8.0);

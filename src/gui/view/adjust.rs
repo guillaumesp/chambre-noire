@@ -6,6 +6,7 @@ use crate::color::{TEMP_MAX, TEMP_MIN};
 use crate::core::Id;
 use crate::gui::app::App;
 use crate::gui::editor::Tool;
+use crate::gui::model::keys::keys;
 use crate::gui::model::session::{Page, Section, cropped};
 use crate::params::{BAND_HUES, BAND_NAMES, Edit, Look, Tone, WhiteBalance};
 use eframe::egui::{
@@ -136,12 +137,12 @@ fn actions(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().button_padding.x = 7.0;
         let ready = app.editor.ready();
         ui.add_enabled_ui(ready, |ui| {
-            if ui.button("Copier").on_hover_text("Copier les réglages (Ctrl+C)").clicked() {
+            if ui.button("Copier").on_hover_text(keys("Copier les réglages (Ctrl+C)")).clicked() {
                 app.copy(ui.ctx());
             }
             let can = app.clipboard.is_some();
             ui.add_enabled_ui(can, |ui| {
-                if ui.button("Coller").on_hover_text("Coller les réglages (Ctrl+V)").on_disabled_hover_text("Copiez d’abord des réglages").clicked() {
+                if ui.button("Coller").on_hover_text(keys("Coller les réglages (Ctrl+V)")).on_disabled_hover_text("Copiez d’abord des réglages").clicked() {
                     app.paste();
                 }
             });
@@ -168,7 +169,7 @@ fn actions(app: &mut App, ui: &mut Ui) {
                     }
                 } else {
                     let edited = s.recorded().saved || s.pending();
-                    if button(ui, edited, "Tout remettre à zéro", "Revenir à la photo sans retouche, masques et cadre compris (Ctrl+Maj+R)") {
+                    if button(ui, edited, "Tout remettre à zéro", &keys("Revenir à la photo sans retouche, masques et cadre compris (Ctrl+Maj+R)")) {
                         app.reset();
                     }
                 }

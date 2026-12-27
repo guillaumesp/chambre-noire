@@ -385,7 +385,9 @@ impl Preset {
     }
 
     pub fn dir() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| ".".into()).join("chambre-noire").join("presets")
+        let own = dirs::config_dir().unwrap_or_else(|| ".".into()).join("chambre-noire");
+        // Beside the catalogue on macOS, see `catalog::default_dir`.
+        if cfg!(target_os = "macos") { own.join("preferences").join("presets") } else { own.join("presets") }
     }
 
     fn path(&self) -> PathBuf {

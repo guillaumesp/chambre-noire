@@ -13,7 +13,7 @@ use chambre_noire::migrate;
 use chambre_noire::update::install::*;
 use chambre_noire::update::package::{MAIN, PROGRAMS, unpack};
 use chambre_noire::update::source::Source;
-use chambre_noire::update::{Failure, Key, Kind, MAX_ARCHIVE, Setup, Version, read};
+use chambre_noire::update::{Failure, Key, Kind, MAX_ARCHIVE, Setup, Version, by_hand, platform, read};
 use releases::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -253,6 +253,7 @@ fn try_stage(l: &Lab, site: &Site) -> Failure {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_right_archive_is_unpacked_beside_the_programs() {
     let l = Lab::new();
     let site = Site::new();
@@ -282,6 +283,7 @@ fn a_right_archive_is_unpacked_beside_the_programs() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_wrong_file_is_refused() {
     let l = Lab::new();
     let site = Site::new();
@@ -384,6 +386,7 @@ fn an_archive_holds_the_programs_and_nothing_else() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn programs_are_only_replaced_where_it_makes_sense() {
     let l = Lab::new();
     let site = Site::new();
@@ -397,9 +400,58 @@ fn programs_are_only_replaced_where_it_makes_sense() {
     assert_eq!(place(env!("CARGO_BIN_EXE_chambre-noire").into(), true), Place::Development);
 }
 
+const MAC: Option<&str> = Some("macos-arm64");
+
+fn contents(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_dir() {
+            all.insert(e.path(), vec![]);
+            all.extend(contents(&e.path()));
+        } else {
+            all.insert(e.path(), fs::read(e.path()).unwrap());
+        }
+    }
+    all
+}
+
+/// Whatever is found beside the programs, nothing is replaced, downloaded or even written.
+#[test]
+fn a_mac_application_is_left_to_the_user() {
+    assert!(by_hand(MAC) && by_hand(Some("macos-x64")));
+    for other in [None, Some("windows-arm64"), Some("linux-x64")] {
+        assert_eq!(by_hand(other), cfg!(target_os = "macos"));
+    }
+    let l = Lab::new();
+    let site = Site::new();
+    site.publish(newer(), zip(&entries("new")));
+    // Signs of an update under way: another system would go on with it.
+    programs(&l.app().join(PREVIOUS), "older");
+    fs::write(l.app().join(PREVIOUS).join("version.json"), serde_json::to_vec(&Previous { format: 1, version: V1, catalog_version: None, files: vec![MAIN.into()] }).unwrap()).unwrap();
+    l.write(&l.journal(State::Replacing));
+    let before = contents(l.dir.path());
+    for main in [l.app().join(MAIN), l.app().join(PREVIOUS).join(MAIN), l.app().join("autre")] {
+        for trial in [false, true] {
+            let place = Place::of(&Setup { platform: MAC, trial, ..site.setup(&main) });
+            assert!(place == Place::Bundle && place.explanation().unwrap().contains("dossier Applications"));
+        }
+        assert!(matches!(at_start_on(&main, MAC), Start::Run { trial: None, message: None }));
+    }
+    let e = stage(&Setup { platform: MAC, ..site.setup(&l.app().join(MAIN)) }, &l.folder(), &mut |_, _| true).err().unwrap();
+    assert!(e.kind == Kind::ByHand && site.count() == 0, "{e}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(platform(), MAC.filter(|_| cfg!(target_arch = "aarch64")));
+        assert_eq!(hand_over(&order(&l), vec![]).unwrap_err().kind, Kind::ByHand);
+        assert!(window_lock(&l.app().join(MAIN)).is_none());
+        assert!(matches!(at_start(&l.app().join(MAIN)), Start::Run { trial: None, message: None }));
+    }
+    assert_eq!(contents(l.dir.path()), before);
+}
+
 // ---------------------------------------------------------------- replacement
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn the_three_programs_are_replaced_and_the_former_ones_kept() {
     let l = Lab::new();
     l.ready();
@@ -417,6 +469,7 @@ fn the_three_programs_are_replaced_and_the_former_ones_kept() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_version_that_does_not_start_gives_way_to_the_former_one() {
     let l = Lab::new();
     l.ready();
@@ -436,6 +489,7 @@ fn a_version_that_does_not_start_gives_way_to_the_former_one() {
 /// The folders as a cut would leave them before each step, on the way there and on the way
 /// back; then the previous application goes on.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_cut_at_any_step_is_repaired() {
     for works in [true, false] {
         let l = Lab::new();
@@ -474,6 +528,7 @@ fn a_cut_at_any_step_is_repaired() {
 
 /// An error at each step on the way there: the former programs are back, together.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn an_error_at_any_step_brings_the_former_programs_back() {
     for stop in entries("").iter().map(|e| Step::Replace(PROGRAMS.iter().chain(&chambre_noire::update::package::TEXTS).find(|n| **n == e.0).unwrap())).chain([Step::Wait, Step::Launch]) {
         let l = Lab::new();
@@ -487,6 +542,7 @@ fn an_error_at_any_step_brings_the_former_programs_back() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_way_back_that_fails_is_taken_up_again() {
     let l = Lab::new();
     l.ready();
@@ -499,6 +555,7 @@ fn a_way_back_that_fails_is_taken_up_again() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_version_cut_twice_is_not_tried_for_ever() {
     for (tries, started_first) in [(1, "new"), (2, "old")] {
         let l = Lab::new();
@@ -518,6 +575,7 @@ fn a_version_cut_twice_is_not_tried_for_ever() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_file_that_was_not_there_before_leaves_again() {
     let l = Lab::new();
     fs::remove_file(l.app().join("LICENSE")).unwrap();
@@ -534,6 +592,7 @@ fn a_file_that_was_not_there_before_leaves_again() {
 /// Neither stopped while the catalogue is being upgraded or a question is on screen, however
 /// long; stopped once it gives no sign any more.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_silent_version_is_stopped_but_not_a_busy_one() {
     for (busy, confirms) in [(true, true), (true, false), (false, false)] {
         let l = Lab::new();
@@ -586,6 +645,7 @@ fn upgrade(l: &Lab) {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn the_catalogue_comes_back_with_its_programs() {
     // Cut or not once the catalogue is back.
     for cut in [false, true] {
@@ -613,6 +673,7 @@ fn the_catalogue_comes_back_with_its_programs() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_catalogue_in_use_stops_the_way_back_until_it_is_free() {
     let l = Lab::new();
     old_catalog(&l);
@@ -639,6 +700,7 @@ fn a_catalogue_in_use_stops_the_way_back_until_it_is_free() {
 
 /// The user goes back, long after.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn going_back_on_request() {
     for older in [false, true] {
         let l = Lab::new();
@@ -711,6 +773,7 @@ fn helper() -> Vec<String> {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn the_real_application_replaces_itself() {
     let l = Lab::new();
     let me = std::env::current_exe().unwrap();
@@ -741,6 +804,7 @@ fn the_real_application_replaces_itself() {
 
 /// The new application ends at once, or is not even a program.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn the_real_application_comes_back() {
     for broken in [false, true] {
         let l = Lab::new();
@@ -759,6 +823,7 @@ fn the_real_application_comes_back() {
 /// After a cut, the application the user starts hands over instead of opening its window,
 /// whether it is the old one or the new one.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn a_start_after_a_cut_goes_on_with_the_update() {
     for state in [State::Ready, State::Replacing, State::Trying] {
         let l = Lab::new();
@@ -792,6 +857,7 @@ fn a_start_after_a_cut_goes_on_with_the_update() {
 
 /// `version-precedente` was deleted by hand in the middle: still an application to use.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "nothing is replaced there")]
 fn without_the_former_programs_the_application_still_opens() {
     for (state, trial, said) in [(State::Ready, false, "interrompue avant de commencer"), (State::Replacing, false, "Téléchargez à nouveau"), (State::Trying, true, ""), (State::Undoing, false, "est de retour")] {
         let l = Lab::new();

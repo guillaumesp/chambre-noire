@@ -239,6 +239,9 @@ pub fn look_for_newer(app: &mut App, ui: &mut Ui) {
             if !app.updates.memory.result.is_empty() {
                 ui.label(RichText::new(&app.updates.memory.result).small().color(theme::FAINT));
             }
+            if !here && app.updates.memory.offer.is_some() {
+                releases(ui);
+            }
         }
         _ => line(app, ui),
     }
