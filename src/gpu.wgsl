@@ -142,7 +142,7 @@ fn lens_source(p: vec2f, c: u32) -> vec2f {
         return p;
     }
     let d = p - u.lens.xy;
-    return u.lens.xy + d * radial(RADIALS + c * RADIAL_N, sqrt(dot(d, d)) * u.lens.z);
+    return p + d * radial(RADIALS + c * RADIAL_N, sqrt(dot(d, d)) * u.lens.z);
 }
 
 fn lens_gain(p: vec2f) -> f32 {

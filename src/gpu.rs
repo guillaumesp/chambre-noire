@@ -1015,10 +1015,8 @@ mod tests {
 
     /// Compares every case and prints a table. Positions are rounded differently by the two engines,
     /// by some 1/2000 of a pixel: next to the sharpest edges, a few pixels may be off by just over
-    /// one level. Metal rounds them a little more: 2.04 levels measured on 12 pixels out of 1.5
-    /// million with +3 EV, so that the largest gap alone is allowed more there.
+    /// one level.
     fn compare(g: &mut Gpu, s: &Source, view: impl Fn(&Edit) -> View) {
-        let largest = if cfg!(target_os = "macos") { 3.0 } else { 2.0 };
         let mut wrong = vec![];
         for (name, e) in cases() {
             let v = view(&e);
@@ -1027,7 +1025,7 @@ mod tests {
                 "{name:22} max {:.3} at {},{}  p99.9 {:.4}  mean {:.5}  over 1: {:.5} %",
                 r.max, r.at % v.out_w, r.at / v.out_w, r.p999, r.mean, r.over * 100.0
             );
-            if !(r.max <= largest && r.p999 <= 0.25 && r.over <= 1e-5) {
+            if !(r.max <= 2.0 && r.p999 <= 0.25 && r.over <= 1e-5) {
                 wrong.push(name);
             }
         }

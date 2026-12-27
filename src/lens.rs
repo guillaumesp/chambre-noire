@@ -84,7 +84,9 @@ impl LensProfile {
 pub struct LensOps {
     pub center: [f32; 2],
     pub inv_radius: f32,
-    /// Source radius / corrected radius, for R, G and B. `None`: nothing moves.
+    /// Source radius / corrected radius - 1, for R, G and B. `None`: nothing moves. The ratio is
+    /// close to 1 and multiplies hundreds of pixels: without the 1, rounding does not show, even
+    /// with the fast arithmetic of Metal.
     pub radial: Option<[Radial; 3]>,
     pub gain: Option<Radial>,
     /// Red and blue move separately from green.
@@ -121,7 +123,7 @@ impl LensOps {
             center: half,
             inv_radius: 1.0 / corner,
             radial: (dist.is_some() || ca.is_some())
-                .then(|| std::array::from_fn(|c| Radial::from_fn(|r| f(c, r / scale) / scale))),
+                .then(|| std::array::from_fn(|c| Radial::from_fn(|r| f(c, r / scale) / scale - 1.0))),
             gain: p.vignetting.filter(|_| on.vignetting),
             split: ca.is_some(),
         }
@@ -133,7 +135,7 @@ impl LensOps {
         let Some(t) = &self.radial else { return p };
         let d = [p[0] - self.center[0], p[1] - self.center[1]];
         let k = t[c].at((d[0] * d[0] + d[1] * d[1]).sqrt() * self.inv_radius);
-        [self.center[0] + d[0] * k, self.center[1] + d[1] * k]
+        [p[0] + d[0] * k, p[1] + d[1] * k]
     }
 
     /// Vignetting gain at a point of the corrected image.
