@@ -2,7 +2,7 @@
 use super::model::crop::{CropTool, FULL};
 use super::model::curve::Channel;
 use super::model::histogram::Histogram;
-use super::model::mask::{Brush, Handle};
+use super::model::mask::{Brush, Handle, OnScreen};
 use super::model::session::{Page, Session, before};
 use super::model::viewport::{Placement, Viewport, Zoom};
 use super::work::load::Failure;
@@ -139,6 +139,7 @@ pub struct Editor {
     pub page: Page,
     pub renaming: Option<usize>,
     pub brush: Brush,
+    brush_on_screen: OnScreen,
     pub overlay: bool,
     pub compare: Compare,
     pub split: f32,
@@ -192,6 +193,7 @@ impl Default for Editor {
             page: Page::default(),
             renaming: None,
             brush: Brush::default(),
+            brush_on_screen: OnScreen::default(),
             overlay: false,
             compare: Compare::Off,
             split: 0.5,
@@ -223,6 +225,7 @@ impl Editor {
             photo,
             look,
             brush: old.brush,
+            brush_on_screen: old.brush_on_screen,
             overlay: old.overlay,
             compare: old.compare,
             split: old.split,
@@ -328,6 +331,19 @@ impl Editor {
         self.mask = self.mask.filter(|_| n > 0).map(|m| m.min(n - 1));
         let points = self.channel.of(&s.edit.curves).0.len();
         self.point = self.point.filter(|&p| p < points);
+    }
+
+    /// To call when the image has been placed: the brush does not grow with it.
+    pub fn keep_brush_size(&mut self) {
+        if let (Some(p), Some((w, h))) = (self.placement, self.image()) {
+            self.brush_on_screen.follow(&mut self.brush, w.max(h) as f32 * p.scale);
+        }
+    }
+
+    /// The pointer paints a mask.
+    pub fn brushing(&self) -> bool {
+        let mask = self.zone().and_then(|i| self.session.as_ref()?.edit.masks.get(i));
+        mask.is_some_and(|m| matches!(m.shape, crate::params::Shape::Brush { .. }))
     }
 
     /// Mask tinted on the image.

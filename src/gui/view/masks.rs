@@ -271,7 +271,7 @@ fn shape(ui: &mut Ui, shape: &mut Shape, b: &mut Brush, overlay: &mut bool) {
         Shape::Brush { strokes } => {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut b.erase, false, "Peindre");
-                ui.selectable_value(&mut b.erase, true, "Gommer").on_hover_text(keys("Ou maintenez Alt en peignant"));
+                ui.selectable_value(&mut b.erase, true, "Gommer").on_hover_text(keys("Ou maintenez Ctrl ou Alt en peignant"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(!strokes.is_empty(), egui::Button::new("Tout effacer")).clicked() {
                         strokes.clear();
@@ -281,12 +281,13 @@ fn shape(ui: &mut Ui, shape: &mut Shape, b: &mut Brush, overlay: &mut bool) {
             // In thousandths of the long side of the photo.
             let mut radius = b.radius * 1000.0;
             let range = *Brush::RADIUS.start() * 1000.0..=*Brush::RADIUS.end() * 1000.0;
-            if Param::new("Taille").range(range).default(40.0).log().hint("Touches − et +").show(ui, &mut radius) {
+            if Param::new("Taille").range(range).default(40.0).log().hint(&keys("Touches − et +, ou Ctrl + molette sur l’image")).show(ui, &mut radius) {
                 b.radius = radius / 1000.0;
             }
             for (name, v, d) in [("Dureté", &mut b.hardness, 30.0), ("Débit", &mut b.flow, 80.0)] {
                 let mut p = (*v * 100.0).round();
-                if Param::new(name).range(0.0..=100.0).default(d).show(ui, &mut p) {
+                let hint = if name == "Dureté" { "Maj + molette sur l’image : bord plus ou moins diffus" } else { "" };
+                if Param::new(name).range(0.0..=100.0).default(d).hint(hint).show(ui, &mut p) {
                     *v = p / 100.0;
                 }
             }
@@ -316,6 +317,11 @@ impl Space {
     fn length(&self, r: f32) -> f32 {
         r * self.image.0.max(self.image.1) as f32 * self.place.scale
     }
+}
+
+/// The brush removes: chosen in the panel, or for as long as a key is held.
+fn erases(b: &Brush, ctx: &egui::Context) -> bool {
+    b.erase || ctx.input(|i| i.modifiers.command || i.modifiers.alt)
 }
 
 pub fn interact(app: &mut App, ui: &Ui, r: &Response, place: &Placement) {
@@ -352,8 +358,11 @@ pub fn interact(app: &mut App, ui: &Ui, r: &Response, place: &Placement) {
     let e = &mut app.editor;
     let Some(m) = e.session.as_mut().and_then(|s| s.edit.masks.get_mut(i)) else { return };
     if let Shape::Brush { strokes } = &mut m.shape {
-        ui.ctx().set_cursor_icon(CursorIcon::None);
-        let erase = e.brush.erase || ui.input(|i| i.modifiers.alt);
+        // The circle replaces the pointer, but only over the image: it is not drawn on the panels.
+        if r.hover_pos().is_some_and(|p| r.rect.contains(p)) {
+            ui.ctx().set_cursor_icon(CursorIcon::None);
+        }
+        let erase = erases(&e.brush, ui.ctx());
         if r.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.primary_pressed())
             && let Some(p) = at
@@ -436,7 +445,7 @@ pub fn paint(app: &App, p: &Painter, r: &Response, place: &Placement) {
             p.circle_stroke(at, radius, dark);
             p.circle_stroke(at, radius, light);
             p.circle_stroke(at, radius * app.editor.brush.hardness.min(0.98), faint);
-            let erase = app.editor.brush.erase || p.ctx().input(|i| i.modifiers.alt);
+            let erase = erases(&app.editor.brush, p.ctx());
             p.line_segment([at - vec2(4.0, 0.0), at + vec2(4.0, 0.0)], light);
             if !erase {
                 p.line_segment([at - vec2(0.0, 4.0), at + vec2(0.0, 4.0)], light);

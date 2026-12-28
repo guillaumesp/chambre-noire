@@ -37,8 +37,35 @@ impl Brush {
         self.radius = (self.radius * factor).clamp(*Self::RADIUS.start(), *Self::RADIUS.end());
     }
 
+    /// Makes the edge softer, or harder when negative.
+    pub fn soften(&mut self, by: f32) {
+        self.hardness = (self.hardness - by).clamp(0.0, 1.0);
+    }
+
     pub fn start(&self, p: P, erase: bool) -> Stroke {
         Stroke { points: vec![p], radius: self.radius, hardness: self.hardness, flow: self.flow, erase }
+    }
+}
+
+/// Keeps the size of the brush on screen when the zoom changes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OnScreen {
+    /// Points on screen for the long side of the photo, and radius of the brush, last time.
+    seen: Option<(f32, f32)>,
+    /// Radius without its limits: zooming in then out gives back the same brush.
+    wanted: f32,
+}
+
+impl OnScreen {
+    pub fn follow(&mut self, b: &mut Brush, long: f32) {
+        if self.seen.is_none_or(|(_, radius)| radius != b.radius) {
+            self.wanted = b.radius; // changed by the user
+        }
+        if let Some((before, _)) = self.seen.filter(|s| s.0 != long) {
+            self.wanted *= before / long;
+            b.radius = self.wanted.clamp(*Brush::RADIUS.start(), *Brush::RADIUS.end());
+        }
+        self.seen = Some((long, b.radius));
     }
 }
 

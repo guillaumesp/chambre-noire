@@ -41,6 +41,7 @@ pub fn show(app: &mut App, ui: &mut Ui, frame: &eframe::Frame) {
         let size = app.editor.output_size().unwrap_or(size);
         let place = app.editor.viewport.place(area, size, ppp);
         app.editor.placement = Some(place);
+        app.editor.keep_brush_size();
         let p = ui.painter().with_clip_rect(all);
         paint(app, &p, place.rect(), area);
         match app.editor.tool {
@@ -105,8 +106,22 @@ fn interact(app: &mut App, ui: &Ui, r: &Response) {
     }
 
     if let Some(at) = r.hover_pos().filter(|_| e.tool != Tool::Crop) {
-        let (pinch, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta().y));
-        let factor = pinch * (wheel * 0.004).exp();
+        let (mut zoom, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+        if e.brushing() {
+            // With Ctrl the wheel sizes the brush, with Shift it softens its edge. A pinch, which
+            // comes with the wheel and Ctrl in the same number, still zooms.
+            let (pinch, shift) = ui.input(|i| {
+                let pinches = i.events.iter().filter_map(|e| if let egui::Event::Zoom(f) = e { Some(*f) } else { None });
+                (if i.multi_touch().is_some() { zoom } else { pinches.product() }, i.modifiers.shift)
+            });
+            e.brush.resize(zoom / pinch);
+            zoom = pinch;
+            if shift {
+                // Shift turns the wheel sideways. A notch is 40 points: 5 %.
+                e.brush.soften(wheel.x / 800.0);
+            }
+        }
+        let factor = zoom * (wheel.y * 0.004).exp();
         if factor != 1.0 {
             // Coming close to the whole image snaps to it.
             let fit = crate::gui::model::viewport::Viewport::default().place(place.area, place.image, place.pixels_per_point).zoom();

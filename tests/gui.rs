@@ -27,7 +27,7 @@ use releases::{Site, entries, newer, programs, zip};
 use chambre_noire::params::{Edit, Look, Shape, WhiteBalance, sidecar_path};
 use chambre_noire::renderer::{Choice, Mode, Settings};
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Event, Key, MouseWheelSource, MouseWheelUnit, TouchPhase, Modifiers, PointerButton, Pos2, Rect, ViewportCommand, ViewportEvent, pos2, vec2};
+use eframe::egui::{CursorIcon, Event, Key, MouseWheelSource, MouseWheelUnit, TouchPhase, Modifiers, PointerButton, Pos2, Rect, ViewportCommand, ViewportEvent, pos2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
 use std::path::{Path, PathBuf};
@@ -254,6 +254,10 @@ impl Ui {
         self.steps(2);
     }
     fn wheel(&mut self, at: Pos2, y: f32) {
+        self.wheel_with(Modifiers::NONE, at, y);
+    }
+    fn wheel_with(&mut self, modifiers: Modifiers, at: Pos2, y: f32) {
+        self.h.event(Event::ModifiersChanged(modifiers));
         self.h.event(Event::PointerMoved(at));
         self.steps(1);
         self.h.event(Event::MouseWheel {
@@ -261,9 +265,15 @@ impl Ui {
             delta: vec2(0.0, y),
             phase: TouchPhase::Move,
             source: MouseWheelSource::Wheel,
-            modifiers: Modifiers::NONE,
+            modifiers,
         });
         self.steps(2);
+        if modifiers != Modifiers::NONE {
+            // Until the smoothed movement and its action are over.
+            self.steps(40);
+            self.h.event(Event::ModifiersChanged(Modifiers::NONE));
+            self.steps(1);
+        }
     }
     fn button(&mut self, pos: Pos2, pressed: bool) {
         self.h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
@@ -611,6 +621,82 @@ fn every_kind_of_mask_is_drawn_renamed_copied_and_deleted() {
     assert!((center[0] - 0.4).abs() < 0.03, "{center:?}");
     ui.settle();
     assert_eq!(lab.edit(ui.photo()).0, ui.edit());
+}
+
+#[test]
+fn the_brush_follows_the_wheel_and_the_keys() {
+    let lab = Lab::new();
+    let mut ui = lab.open(&[&lab.photo("a.dng", 1)]);
+    ui.key(Modifiers::NONE, Key::M);
+    ui.click(BRUSH);
+    ui.settle();
+    let at = ui.at(0.5, 0.5);
+    let state = |ui: &Ui| (ui.app().editor.brush, ui.app().editor.placement.unwrap().zoom());
+    let (first, zoom) = state(&ui);
+
+    // Ctrl sizes the brush, and nothing else.
+    ui.wheel_with(Modifiers::COMMAND, at, 40.0);
+    let (larger, z) = state(&ui);
+    assert!(larger.radius > first.radius * 1.1 && larger.hardness == first.hardness && z == zoom, "{larger:?}");
+    ui.wheel_with(Modifiers::COMMAND, at, -80.0);
+    assert!(state(&ui).0.radius < first.radius * 0.9 && state(&ui).1 == zoom);
+
+    // Shift softens the edge, and nothing else.
+    let (before, _) = state(&ui);
+    ui.wheel_with(Modifiers::SHIFT, at, 40.0);
+    let (softer, z) = state(&ui);
+    assert!((before.hardness - softer.hardness - 0.05).abs() < 0.005 && softer.radius == before.radius && z == zoom, "{softer:?}");
+    ui.wheel_with(Modifiers::SHIFT, at, -80.0);
+    assert!(state(&ui).0.hardness > before.hardness);
+
+    // Alone, the wheel zooms; so does a pinch. The brush keeps its size on screen.
+    let on_screen = |(b, zoom): (chambre_noire::gui::model::mask::Brush, f32)| b.radius * zoom;
+    let brush = state(&ui).0;
+    let size = on_screen(state(&ui));
+    ui.wheel(at, 100.0);
+    ui.steps(40);
+    let (b, wheeled) = state(&ui);
+    assert!(b.hardness == brush.hardness && wheeled > zoom);
+    assert!((on_screen((b, wheeled)) / size - 1.0).abs() < 1e-3);
+    ui.h.event(Event::Zoom(1.5));
+    ui.steps(2);
+    let (b, pinched) = state(&ui);
+    assert!((on_screen((b, pinched)) / size - 1.0).abs() < 1e-3 && pinched > wheeled * 1.4);
+    // Back to the whole image, even from beyond the smallest brush.
+    ui.h.event(Event::Zoom(20.0));
+    ui.steps(2);
+    ui.key(Modifiers::NONE, Key::Z);
+    let (b, z) = state(&ui);
+    assert!(z == zoom && (b.radius / brush.radius - 1.0).abs() < 1e-3, "{b:?}");
+
+    // Ctrl erases for as long as it is held.
+    ui.h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    ui.drag(&[ui.at(0.5, 0.5), ui.at(0.52, 0.5)]);
+    ui.h.event(Event::ModifiersChanged(Modifiers::NONE));
+    ui.drag(&[ui.at(0.5, 0.5), ui.at(0.52, 0.5)]);
+    let Shape::Brush { strokes } = &ui.edit().masks[0].shape else { panic!() };
+    assert_eq!(strokes.iter().map(|s| s.erase).collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+fn the_pointer_is_hidden_by_the_brush_over_the_image_only() {
+    let lab = Lab::new();
+    let mut ui = lab.open(&[&lab.photo("a.dng", 1)]);
+    ui.key(Modifiers::NONE, Key::M);
+    ui.click(BRUSH);
+    ui.settle();
+    let hidden = |ui: &Ui| ui.h.output().platform_output.cursor_icon == CursorIcon::None;
+    let (image, panel) = (ui.at(0.5, 0.5), ui.slider("Taille").center());
+    for (at, expected) in [(image, true), (panel, false), (image, true)] {
+        ui.h.event(Event::PointerMoved(at));
+        ui.steps(2);
+        assert_eq!(hidden(&ui), expected, "{at:?}");
+    }
+    // Also in the middle of a stroke that leaves the image.
+    ui.press(&[image, panel]);
+    ui.steps(1);
+    assert!(!hidden(&ui));
+    ui.release(panel);
 }
 
 #[test]

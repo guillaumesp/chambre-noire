@@ -846,7 +846,7 @@ fn engine(ui: &mut Ui, name: &str, c: &mut Choice, adapters: &[String]) {
 }
 
 fn shortcuts(ui: &mut Ui) {
-    const KEYS: [(&str, &str); 32] = [
+    const KEYS: [(&str, &str); 34] = [
         ("G", "Bibliothèque, en grille"),
         ("D", "Éditer les photos choisies"),
         ("Double-clic", "Voir en grand / revenir"),
@@ -872,7 +872,9 @@ fn shortcuts(ui: &mut Ui) {
         ("M", "Photo entière / dernier masque"),
         ("O", "Zone du masque en rouge"),
         ("− / +", "Taille du pinceau"),
-        ("Alt", "Gomme, en peignant"),
+        ("Ctrl + molette", "Taille du pinceau"),
+        ("Maj + molette", "Diffusion du pinceau"),
+        ("Ctrl ou Alt", "Gomme, en peignant"),
         ("Suppr", "Supprimer le masque réglé"),
         ("W", "Pipette de balance des blancs"),
         ("Maj + glisser", "Réglage fin"),
