@@ -1,10 +1,12 @@
-//! Icons, drawn as lines so that they stay sharp at any scale.
+//! Icons, drawn as lines so that they stay sharp at any scale. Those of the masks are SVG
+//! files of `assets/icons`, white: they take the colour of their place.
 use super::theme;
+use std::collections::HashMap;
 use eframe::egui::{
     self, Atom, Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, Role, pos2, vec2,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Undo,
     Redo,
@@ -16,6 +18,10 @@ pub enum Icon {
     Radial,
     Linear,
     Brush,
+    Subject,
+    Sky,
+    Plus,
+    Minus,
     Eyedropper,
     Eye,
     EyeOff,
@@ -48,7 +54,53 @@ pub enum Icon {
     PanelRight,
 }
 
+fn svg(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Radial => include_str!("../../../assets/icons/radial.svg"),
+        Icon::Linear => include_str!("../../../assets/icons/linear.svg"),
+        Icon::Brush => include_str!("../../../assets/icons/brush.svg"),
+        Icon::Subject => include_str!("../../../assets/icons/subject.svg"),
+        Icon::Sky => include_str!("../../../assets/icons/sky.svg"),
+        Icon::Plus => include_str!("../../../assets/icons/plus.svg"),
+        Icon::Minus => include_str!("../../../assets/icons/minus.svg"),
+        _ => return None,
+    })
+}
+
+/// The drawing at `side` pixels.
+fn drawn(svg: &str, side: u32) -> Option<egui::ColorImage> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
+    let mut map = tiny_skia::Pixmap::new(side, side)?;
+    let k = side as f32 / tree.size().width();
+    resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut map.as_mut());
+    Some(egui::ColorImage::from_rgba_premultiplied([side as usize; 2], map.data()))
+}
+
+/// Drawn once for each size on screen.
+fn paint_svg(p: &Painter, rect: Rect, icon: Icon, svg: &str, color: Color32) {
+    type Drawn = HashMap<(Icon, u32), egui::TextureHandle>;
+    let (ctx, ppp) = (p.ctx(), p.ctx().pixels_per_point());
+    let side = (rect.width() * ppp).round().clamp(1.0, 512.0) as u32;
+    let id = egui::Id::unique("icones svg");
+    let known = ctx.data(|d| d.get_temp::<Drawn>(id).and_then(|m| m.get(&(icon, side)).cloned()));
+    let texture = known.or_else(|| {
+        let t = ctx.load_texture(format!("{icon:?} {side}"), drawn(svg, side)?, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Drawn>(id).insert((icon, side), t.clone()));
+        Some(t)
+    });
+    // On whole pixels, else it would be blurred.
+    let min = (rect.min.to_vec2() * ppp).round() / ppp;
+    let place = Rect::from_min_size(min.to_pos2(), egui::Vec2::splat(side as f32 / ppp));
+    if let Some(t) = texture {
+        p.image(t.id(), place, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), color);
+    }
+}
+
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    if let Some(s) = svg(icon) {
+        return paint_svg(p, rect, icon, s, color);
+    }
     let s = rect.width() / 16.0;
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * s;
     let line = Stroke::new(1.4 * s, color);
@@ -85,20 +137,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             frame((2.0, 3.0), (14.0, 13.0));
             path(&[(2.0, 11.0), (5.5, 7.5), (8.0, 10.0), (10.0, 8.0), (14.0, 11.5)]);
         }
-        Icon::Radial => {
-            p.circle_stroke(at(8.0, 8.0), 5.8 * s, line);
-            p.circle_filled(at(8.0, 8.0), 2.0 * s, color);
-        }
-        Icon::Linear => {
-            frame((2.0, 2.5), (14.0, 13.5));
-            for (y, a) in [(5.0, 1.0), (7.5, 0.6), (10.0, 0.3)] {
-                p.line_segment([at(3.0, y), at(13.0, y)], Stroke::new(1.6 * s, color.gamma_multiply(a)));
-            }
-        }
-        Icon::Brush => {
-            path(&[(13.5, 2.5), (7.0, 9.0)]);
-            p.circle_filled(at(5.0, 11.0), 2.6 * s, color);
-        }
+        Icon::Radial | Icon::Linear | Icon::Brush | Icon::Subject | Icon::Sky | Icon::Plus | Icon::Minus => unreachable!("SVG files"),
         Icon::Eyedropper => {
             path(&[(2.5, 13.5), (3.5, 10.5), (8.5, 5.5), (10.5, 7.5), (5.5, 12.5), (2.5, 13.5)]);
             path(&[(7.5, 4.5), (11.5, 8.5)]);
@@ -242,4 +281,19 @@ pub fn button(ui: &mut Ui, icon: Icon, name: &str, on: bool, hint: &str) -> Resp
         }
     }
     r.on_hover_text(if hint.is_empty() { name.to_owned() } else { format!("{name}\n{hint}") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_svg_file_draws_something() {
+        for icon in [Icon::Radial, Icon::Linear, Icon::Brush, Icon::Subject, Icon::Sky, Icon::Plus, Icon::Minus] {
+            for side in [15, 32] {
+                let image = drawn(svg(icon).unwrap(), side).unwrap_or_else(|| panic!("{icon:?}"));
+                assert!(image.pixels().iter().filter(|p| p.a() > 100).count() as u32 >= side / 2, "{icon:?}");
+            }
+        }
+    }
 }

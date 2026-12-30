@@ -125,7 +125,7 @@ pub fn handles(shape: &Shape, image: (usize, usize)) -> Vec<(Handle, P)> {
             (Handle::To, *to),
             (Handle::Center, [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5]),
         ],
-        Shape::Brush { .. } => vec![],
+        Shape::Brush { .. } | Shape::Auto { .. } => vec![],
     }
 }
 
@@ -163,7 +163,7 @@ pub fn drag(shape: &mut Shape, handle: Handle, p: P, image: (usize, usize)) {
                 _ => {}
             }
         }
-        Shape::Brush { .. } => {}
+        Shape::Brush { .. } | Shape::Auto { .. } => {}
     }
 }
 

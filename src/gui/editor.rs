@@ -9,7 +9,8 @@ use super::work::load::Failure;
 use super::work::render::{Kind, Render, Shot};
 use crate::core::Photo;
 use crate::engine::{View, output_size};
-use crate::params::{Edit, Look};
+use crate::coverage::Coverage;
+use crate::params::{Area, Edit, LensCorrection, Look, Shape};
 use crate::raw::Source;
 use eframe::egui::{self, Rect, TextureHandle, TextureId, pos2};
 use eframe::egui_wgpu::RenderState;
@@ -138,6 +139,12 @@ pub struct Editor {
     pub adding: bool,
     pub page: Page,
     pub renaming: Option<usize>,
+    /// Shape being adjusted in the mask; 0 is the first one.
+    pub part: usize,
+    /// The next shape goes to the selected mask: added to its area, or taken away if true.
+    pub extending: Option<bool>,
+    /// Areas already found on this photo, with the lens corrections they were seen through.
+    pub found: Vec<(Area, LensCorrection, Coverage)>,
     pub brush: Brush,
     brush_on_screen: OnScreen,
     pub overlay: bool,
@@ -192,6 +199,9 @@ impl Default for Editor {
             adding: false,
             page: Page::default(),
             renaming: None,
+            part: 0,
+            extending: None,
+            found: vec![],
             brush: Brush::default(),
             brush_on_screen: OnScreen::default(),
             overlay: false,
@@ -287,16 +297,32 @@ impl Editor {
         }
         self.grip = None;
         self.tool = tool;
+        if !tool.draws() {
+            self.extending = None;
+        }
     }
 
     /// Mask being adjusted; none for the whole photo.
     pub fn zone(&self) -> Option<usize> {
-        self.mask.filter(|_| self.tool == Tool::Mask)
+        self.mask.filter(|_| self.tool == Tool::Mask || (self.tool.draws() && self.extending.is_some()))
     }
 
     pub fn select_mask(&mut self, i: usize) {
         self.grip = None;
         (self.mask, self.tool) = (Some(i), Tool::Mask);
+        (self.part, self.extending) = (0, None);
+    }
+
+    /// Shape being adjusted.
+    pub fn shape(&self) -> Option<&Shape> {
+        let m = self.session.as_ref()?.edit.masks.get(self.zone()?)?;
+        m.shapes().nth(self.part)
+    }
+
+    /// Area already found on the photo as it is.
+    pub fn known(&self, area: Area) -> Option<Coverage> {
+        let lens = self.session.as_ref()?.edit.lens;
+        self.found.iter().find(|f| (f.0, f.1) == (area, lens)).map(|f| f.2.clone())
     }
 
     /// Name of the mask being adjusted and number of masks, to give to `follow`.
@@ -329,6 +355,8 @@ impl Editor {
             self.tool = Tool::None;
         }
         self.mask = self.mask.filter(|_| n > 0).map(|m| m.min(n - 1));
+        let parts = self.mask.map_or(0, |m| s.edit.masks[m].parts.len());
+        self.part = self.part.min(parts);
         let points = self.channel.of(&s.edit.curves).0.len();
         self.point = self.point.filter(|&p| p < points);
     }
@@ -342,8 +370,7 @@ impl Editor {
 
     /// The pointer paints a mask.
     pub fn brushing(&self) -> bool {
-        let mask = self.zone().and_then(|i| self.session.as_ref()?.edit.masks.get(i));
-        mask.is_some_and(|m| matches!(m.shape, crate::params::Shape::Brush { .. }))
+        self.tool == Tool::Mask && matches!(self.shape(), Some(Shape::Brush { .. }))
     }
 
     /// Mask tinted on the image.
@@ -355,8 +382,8 @@ impl Editor {
         let m = self.session.as_ref()?.edit.masks.get(i)?;
         // A mask without effect would otherwise be invisible while it is painted.
         let idle = m.tone == Default::default() && m.temp == 0.0 && m.tint == 0.0;
-        let brush = matches!(m.shape, crate::params::Shape::Brush { .. });
-        (self.overlay || (idle && brush)).then_some(i)
+        let drawn = !m.parts.is_empty() || matches!(m.shape, Shape::Brush { .. } | Shape::Auto { .. });
+        (self.overlay || (idle && drawn)).then_some(i)
     }
 
     /// Asks for the renders missing on screen. Returns the delay after which to call again.

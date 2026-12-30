@@ -8,9 +8,10 @@ use super::model::prefs::{Dirs, ExportPrefs, ImportMode, Prefs};
 use super::model::presets::Presets;
 use super::model::tree::{Naming, Reveal, Spot, ancestors};
 use super::model::update::{Stage as UpdateStage, Updates, Updating};
-use super::model::session::{Page, Paste, Section, Session, Step, free_name, paste};
+use super::model::session::{Batch, Page, Paste, Section, Session, Step, free_name, paste};
 use super::view::{self, dialogs::Dialog, import, theme};
 use super::work::catalog::{Ask, Catalog, First, Purpose, Settings, approve, confirmed};
+use super::work::detect;
 use super::work::files::{self, Files};
 use super::work::large::{Large, Shelf};
 use super::work::load::{Loader, Wanted};
@@ -24,7 +25,8 @@ use crate::collections::path;
 use crate::core::{Changed, Code, Destination, Error, Id, NodeKind, Photo, Request, Response, Storage, Target};
 use crate::import::ImportRequest;
 use crate::migrate::{self, Kept, Stage};
-use crate::params::{Edit, Mask, Preset, Shape};
+use crate::coverage::Coverage;
+use crate::params::{Area, Edit, LensCorrection, Mask, Part, Preset, Shape};
 use crate::settings::{Assistant, Backups};
 use crate::sidecar::Flag;
 use crate::update::install::{Order, Place as ProgramPlace, Previous, can_replace};
@@ -133,6 +135,12 @@ impl Gallery {
 
     pub fn refresh(&mut self, id: Id) {
         self.outdated.insert(id);
+        self.asked.clear();
+    }
+
+    /// Any photo may have changed. What is shown stays until its replacement comes.
+    fn refresh_all(&mut self) {
+        self.outdated.extend(self.all.keys());
         self.asked.clear();
     }
 
@@ -268,6 +276,10 @@ pub struct App {
     marking: usize,
     pub clipboard: Option<Edit>,
     pub paste: Paste,
+    /// A paste on photos of the library is not over.
+    pasting: bool,
+    /// The settings about to be read again were changed from the library.
+    own_change: bool,
     /// The first one is on screen.
     pub dialogs: Vec<Dialog>,
     pub tasks: Vec<Task>,
@@ -299,6 +311,7 @@ pub struct App {
     now: f64,
     pub files: Files,
     pub updates: Updates,
+    pub detection: Detection,
     pub out: Out,
     events: mpsc::Receiver<Event>,
     state: Option<RenderState>,
@@ -307,6 +320,47 @@ pub struct App {
     loader: Loader,
     render: Render,
     large: Large,
+}
+
+/// What to do with an area once it is found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Goal {
+    New,
+    Extend { mask: String, subtract: bool },
+    /// For the masks that wait for it.
+    Fill,
+    /// To paste on photos of the library.
+    Paste(Batch),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Detecting {
+    #[default]
+    Idle,
+    Downloading { area: Area, done: u64 },
+    Searching(Area),
+    Failed(String),
+}
+
+/// Search for the subject or the sky. One at a time.
+#[derive(Default)]
+pub struct Detection {
+    pub engine: detect::Engine,
+    pub stage: Detecting,
+    /// Answers to anything older are ignored.
+    id: u64,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    wanted: Option<(Id, Area, Goal, LensCorrection)>,
+    /// Paste that needs the model being downloaded.
+    pub batch: Option<Batch>,
+    /// Photo where it failed: not tried again by itself.
+    gave_up: Option<Id>,
+}
+
+impl Detection {
+    pub fn busy(&self) -> bool {
+        matches!(self.stage, Detecting::Downloading { .. } | Detecting::Searching(_))
+    }
 }
 
 const IMPORT_TASK: &str = "Import";
@@ -369,6 +423,8 @@ impl App {
             typing: false,
             marking: 0,
             clipboard: None,
+            pasting: false,
+            own_change: false,
             paste: Paste::default(),
             dialogs: vec![],
             tasks: vec![],
@@ -390,6 +446,7 @@ impl App {
             quit_anyway: false,
             now: 0.0,
             files: Files { picker: launch.picker },
+            detection: Detection::default(),
             loader: Loader::start(out.clone()),
             out,
             events,
@@ -497,6 +554,7 @@ impl App {
             }
             Event::CatalogFailed(e) => {
                 self.safety = None;
+                self.pasting = false;
                 self.status = Status::Failed(e);
             }
             Event::ChangedElsewhere => {
@@ -605,12 +663,14 @@ impl App {
                 self.tasks.retain(|t| t.id != task);
                 match outcome {
                     Outcome::Library(request, result) => self.done(Purpose::Command, request, result),
+                    Outcome::Areas(ready, failed) => self.areas_found(ready, failed),
                     Outcome::Exported(r) => self.dialog(Dialog::exported(r)),
                 }
             }
             Event::Picked { purpose, paths } => self.picked(purpose, paths),
             Event::Adapters(a) => self.adapters = Some(a),
             Event::Update(n) => self.update_news(n),
+            Event::Detection(n) => self.detected(n),
             Event::Notice(n) => self.error(n),
         }
     }
@@ -634,6 +694,10 @@ impl App {
             self.marking -= 1;
         } else if !matches!(purpose, Purpose::Library | Purpose::Import | Purpose::Collections | Purpose::Facets | Purpose::Storage) {
             self.shelf.check();
+        }
+        if let (Purpose::Arrange(_), Request::SetEdits { .. }) = (&purpose, &request) {
+            self.pasting = false;
+            self.follow_library();
         }
         let response = match result {
             Ok(r) => r,
@@ -687,6 +751,10 @@ impl App {
                 _ if self.marking == 0 && request == self.library.request() => self.library.set_photos(photos),
                 _ => {}
             },
+            Response::Edit { edit, saved, .. } if purpose == Purpose::Copy => {
+                self.clipboard = Some(if saved { edit } else { starting(self.prefs.look) });
+                self.notice("Réglages copiés.");
+            }
             Response::Facets(f) => self.library.facets = Some(f),
             Response::CollectionsOf { photo, collections } => {
                 if let Some(i) = self.library.inside.as_mut().filter(|i| i.0 == photo) {
@@ -798,6 +866,7 @@ impl App {
                 }
             }
             Response::Undone { entry, undone, label } => {
+                self.follow_library();
                 let history = &mut self.library.history;
                 match (purpose, entry) {
                     (Purpose::Undo, Some(by)) => {
@@ -878,6 +947,8 @@ impl App {
             Request::AddToCollection { collection, .. } if n > 0 => format!("{n} photo{s} ajoutée{s} à « {} »", self.node_name(*collection)),
             Request::AddToCollection { collection, .. } => return self.notice(format!("Déjà dans « {} »", self.node_name(*collection))),
             Request::RemoveFromCollection { collection, .. } => format!("{n} photo{s} retirée{s} de « {} »", self.node_name(*collection)),
+            Request::SetEdits { .. } if n > 0 => format!("Réglages collés sur {n} photo{s}"),
+            Request::SetEdits { .. } if c.failed.is_empty() => return self.notice("Ces photos ont déjà ces réglages."),
             _ => text,
         };
         if let Some(entry) = c.entry {
@@ -1117,6 +1188,7 @@ impl App {
         self.film.reveal = true;
         self.render.forget();
         let photo = self.film.current().cloned();
+        self.own_change = false;
         self.editor.open(photo.clone(), self.prefs.look);
         let Some(p) = photo else { return };
         let wanted = |p: &Photo| Wanted { photo: p.id, path: p.path.clone().into() };
@@ -1168,6 +1240,7 @@ impl App {
             // Read before the last save: look again, once it is done.
             return if self.saving.is_empty() { self.look_at_settings(false) };
         }
+        let own = std::mem::take(&mut self.own_change);
         if self.unsaved.contains_key(&photo) {
             return; // the user is being asked which settings to keep
         }
@@ -1183,6 +1256,9 @@ impl App {
             && s.step.edit != starting(look)
         {
             self.render.thumbnail(photo, src.clone(), s.step.edit);
+        }
+        if own {
+            return;
         }
         self.notice(keys("Réglages modifiés par un autre programme. Ctrl+Z revient aux vôtres."));
     }
@@ -1350,17 +1426,77 @@ impl App {
         }
     }
 
+    /// Copies the settings of the photo chosen in the library.
+    pub fn copy_chosen(&mut self, ctx: &Context) {
+        match self.marked()[..] {
+            [photo] => {
+                self.commit();
+                ctx.copy_text("Réglages Chambre noire".into());
+                self.run(Purpose::Copy, Request::GetEdit { photo });
+            }
+            [] => {}
+            _ => self.notice("Choisissez une seule photo dont copier les réglages."),
+        }
+    }
+
+    /// Pastes on all the photos chosen in the library, as one change.
+    pub fn paste_chosen(&mut self) {
+        let photos: Vec<_> = self.library.chosen().into_iter().filter(|p| self.library.selected.contains(&p.id)).map(|p| (p.id, p.path.into())).collect();
+        match self.clipboard.clone() {
+            None => self.notice("Aucun réglage copié."),
+            Some(_) if photos.is_empty() => self.notice("Choisissez d’abord les photos où coller les réglages."),
+            Some(from) => self.paste_batch(Batch { photos, from, what: self.paste }),
+        }
+    }
+
+    fn paste_batch(&mut self, batch: Batch) {
+        let areas = batch.areas();
+        if self.pasting || (!areas.is_empty() && self.detection.busy()) {
+            return self.notice("Un collage ou une recherche est déjà en cours.");
+        }
+        let (engine, models) = (self.detection.engine, self.models());
+        if let Some(&area) = areas.iter().find(|&&a| !(engine.installed)(&models, a)) {
+            return self.dialog(Dialog::Model { area, goal: Goal::Paste(batch) });
+        }
+        self.commit();
+        self.pasting = true;
+        if areas.is_empty() {
+            return self.catalog.ask(Ask::Paste { batch, found: vec![], look: self.prefs.look });
+        }
+        self.tasks.push(task::find_areas(self.dirs.catalog.clone(), engine, models, batch, self.prefs.look, &self.out));
+    }
+
+    fn areas_found(&mut self, ready: Option<(Batch, Vec<task::Found>)>, failed: Vec<String>) {
+        if let Some(first) = failed.first() {
+            let n = failed.len();
+            self.error(format!("Masque automatique non calculé sur {n} photo{} ({first}).", if n > 1 { "s" } else { "" }));
+        }
+        match ready {
+            Some((batch, found)) => self.catalog.ask(Ask::Paste { batch, found, look: self.prefs.look }),
+            None => {
+                self.pasting = false;
+                self.notice("Collage annulé : aucune photo n’a été changée.");
+            }
+        }
+    }
+
+    /// The library changed the settings of photos: one of them may be open.
+    fn follow_library(&mut self) {
+        self.gallery.refresh_all();
+        self.own_change = self.editor.photo.is_some();
+        self.look_at_settings(false);
+    }
+
     pub fn apply_preset(&mut self, p: &Preset) {
         self.editor.hovered = None;
         self.change(|e| *e = p.apply(e));
     }
 
     pub fn add_mask(&mut self, shape: Shape) {
-        let base = match shape {
-            Shape::Radial { .. } => "Radial",
-            Shape::Linear { .. } => "Linéaire",
-            Shape::Brush { .. } => "Pinceau",
-        };
+        if let (Some(subtract), Some(i)) = (self.editor.extending, self.editor.zone()) {
+            return self.extend_mask(i, Part { shape, subtract });
+        }
+        let base = shape.name();
         self.change(|e| {
             let name = free_name(&e.masks, base);
             e.masks.push(Mask::new(name, shape));
@@ -1368,6 +1504,190 @@ impl App {
         if let Some(last) = self.editor.session.as_ref().and_then(|s| s.edit.masks.len().checked_sub(1)) {
             self.editor.select_mask(last);
             self.editor.adding = false;
+        }
+    }
+
+    fn extend_mask(&mut self, i: usize, part: Part) {
+        self.change(|e| {
+            if let Some(m) = e.masks.get_mut(i) {
+                m.parts.push(part);
+            }
+        });
+        self.editor.select_mask(i);
+        self.editor.part = usize::MAX; // the last one
+        self.editor.tidy();
+        // The brush does what was asked for: its strokes make the shape, added or taken away.
+        self.editor.brush.erase = false;
+    }
+
+    /// Removes a shape of a mask, or the whole mask with its last one.
+    pub fn delete_shape(&mut self, i: usize, shape: usize) {
+        let mut left = true;
+        self.change(|e| left = e.masks[i].remove_shape(shape));
+        if !left {
+            return self.delete_mask(i);
+        }
+        let e = &mut self.editor;
+        e.grip = None;
+        e.part = if e.part >= shape { e.part.saturating_sub(1) } else { e.part };
+        e.tidy();
+    }
+
+    // -------------------------------------------------------------- subject and sky
+
+    /// Adds the area as a mask, or to the selected one; looks for it first if needed.
+    pub fn add_area(&mut self, area: Area) {
+        let e = &self.editor;
+        let masks = e.session.as_ref().map(|s| &s.edit.masks);
+        let place = match (e.extending, e.zone().and_then(|i| masks?.get(i))) {
+            (Some(subtract), Some(m)) => Goal::Extend { mask: m.name.clone(), subtract },
+            _ => Goal::New,
+        };
+        self.look_for(area, place);
+    }
+
+    /// Asks for the area of masks that wait for it, e.g. pasted from another photo.
+    pub fn look_for(&mut self, area: Area, goal: Goal) {
+        if !self.editor.ready() || self.detection.busy() {
+            return;
+        }
+        let Some(photo) = self.editor.photo.as_ref().map(|p| p.id) else { return };
+        self.detection.stage = Detecting::Idle;
+        if let Some(c) = self.editor.known(area) {
+            return self.place_area(area, goal, c);
+        }
+        if !(self.detection.engine.installed)(&self.models(), area) {
+            return self.dialog(Dialog::Model { area, goal });
+        }
+        self.search(photo, area, goal);
+    }
+
+    /// Kept with the library: too large for the preferences, which may follow the user around.
+    fn models(&self) -> PathBuf {
+        self.dirs.catalog.join("modeles")
+    }
+
+    fn search(&mut self, photo: Id, area: Area, goal: Goal) {
+        let (Some(src), Some(s)) = (&self.editor.src, &self.editor.session) else { return };
+        let (d, folder) = (&mut self.detection, self.dirs.catalog.join("modeles"));
+        d.id += 1;
+        d.stage = Detecting::Searching(area);
+        d.wanted = Some((photo, area, goal, s.edit.lens));
+        detect::find(d.engine, folder, detect::Search { photo, src: src.clone(), edit: s.edit.clone(), area }, d.id, &self.out);
+    }
+
+    pub fn download_model(&mut self, area: Area, goal: Goal) {
+        let open = self.editor.photo.as_ref().map(|p| p.id).zip(self.editor.session.as_ref().map(|s| s.edit.lens));
+        let folder = self.models();
+        let d = &mut self.detection;
+        (d.wanted, d.batch) = match (goal, open) {
+            (Goal::Paste(b), _) => (None, Some(b)),
+            (goal, Some((photo, lens))) => (Some((photo, area, goal, lens)), None),
+            _ => return,
+        };
+        d.id += 1;
+        d.cancel = Arc::default();
+        d.stage = Detecting::Downloading { area, done: 0 };
+        detect::download(d.engine, folder, area, d.id, d.cancel.clone(), &self.out);
+    }
+
+    /// Stops the download, or forgets the answer to come.
+    pub fn cancel_detection(&mut self) {
+        let d = &mut self.detection;
+        d.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        d.id += 1;
+        (d.stage, d.wanted, d.batch) = (Detecting::Idle, None, None);
+    }
+
+    fn detected(&mut self, n: detect::News) {
+        let d = &mut self.detection;
+        match n {
+            detect::News::Progress { id, done } if id == d.id => {
+                if let Detecting::Downloading { done: d, .. } = &mut d.stage {
+                    *d = done;
+                }
+            }
+            detect::News::Downloaded { id, result } if id == d.id => {
+                let wanted = d.wanted.take();
+                d.stage = Detecting::Idle;
+                if let Some(b) = d.batch.take() {
+                    return match result {
+                        Ok(()) => self.paste_batch(b), // may need the other model too
+                        Err(f) => self.error(format!("Réglages non collés. {}", f.message)),
+                    };
+                }
+                match result {
+                    // Another photo may be open by now: the model is there for the next time.
+                    Ok(()) => {
+                        if let Some((photo, area, goal, _)) = wanted.filter(|w| self.is_open(w.0) && self.editor.ready()) {
+                            self.search(photo, area, goal);
+                        }
+                    }
+                    Err(f) => d.stage = Detecting::Failed(f.message),
+                }
+            }
+            detect::News::Found { id, photo, area, result } if id == d.id => {
+                let wanted = d.wanted.take();
+                d.stage = Detecting::Idle;
+                let Some((_, _, goal, lens)) = wanted.filter(|_| self.is_open(photo)) else { return };
+                match result {
+                    Ok(c) => {
+                        self.editor.found.retain(|f| f.0 != area);
+                        self.editor.found.push((area, lens, c.clone()));
+                        self.place_area(area, goal, c);
+                    }
+                    Err(e) => {
+                        self.detection.gave_up = Some(photo);
+                        self.detection.stage = Detecting::Failed(format!("La détection a échoué ({e})."));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn place_area(&mut self, area: Area, goal: Goal, coverage: Coverage) {
+        let nothing = coverage.pixels().is_none_or(|p| p.px.iter().all(|&v| v < 64));
+        if nothing && goal != Goal::Fill {
+            self.editor.adding = false;
+            return self.notice(match area {
+                Area::Subject => "Aucun sujet ne se détache sur cette photo.",
+                Area::Sky => "Aucun ciel trouvé sur cette photo.",
+            });
+        }
+        let shape = Shape::Auto { target: area, coverage: coverage.clone() };
+        match goal {
+            Goal::Fill => {
+                self.commit();
+                let step = self.editor.session.as_mut().and_then(|s| s.fill(area, &coverage));
+                self.save(step, false);
+            }
+            Goal::New => {
+                self.editor.extending = None;
+                self.add_mask(shape);
+            }
+            Goal::Paste(_) => {}
+            Goal::Extend { mask, subtract } => {
+                let masks = self.editor.session.as_ref().map(|s| &s.edit.masks);
+                if let Some(i) = masks.and_then(|m| m.iter().position(|m| m.name == mask)) {
+                    self.extend_mask(i, Part { shape, subtract });
+                }
+            }
+        }
+    }
+
+    /// Masks that came from another photo find their area here, if the model is there.
+    fn fill_areas(&mut self) {
+        let e = &self.editor;
+        let (Some(photo), Some(s)) = (e.photo.as_ref().map(|p| p.id), &e.session) else { return };
+        if !e.ready() || self.detection.busy() || self.detection.gave_up == Some(photo) {
+            return;
+        }
+        let waiting = s.edit.masks.iter().flat_map(Mask::shapes).filter(|s| s.is_pending());
+        let areas: Vec<Area> = waiting.filter_map(|s| if let Shape::Auto { target, .. } = s { Some(*target) } else { None }).collect();
+        let folder = self.models();
+        if let Some(&a) = areas.iter().find(|&&a| self.editor.known(a).is_some() || (self.detection.engine.installed)(&folder, a)) {
+            self.look_for(a, Goal::Fill);
         }
     }
 
@@ -1631,7 +1951,7 @@ impl App {
 
     /// Nothing left to save. For tests and before closing.
     pub fn all_saved(&self) -> bool {
-        self.saving.is_empty() && self.unsaved.is_empty() && self.editor.session.as_ref().is_none_or(|s| !s.pending())
+        self.saving.is_empty() && !self.pasting && self.unsaved.is_empty() && self.editor.session.as_ref().is_none_or(|s| !s.pending())
     }
 
     pub fn quit_anyway(&mut self) {
@@ -1713,6 +2033,10 @@ impl App {
             }
             self.tab = Tab::Edition;
         }
+        let (copied, pasted) = ctx.input(|i| {
+            let any = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
+            (any(|e| matches!(e, egui::Event::Copy)), any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))))
+        });
         // Arrows belong to the focused control, if any.
         let free = ctx.memory(|m| m.focused().is_none());
         if self.tab == Tab::Library {
@@ -1733,6 +2057,12 @@ impl App {
                 if key(Key::Escape) {
                     self.library.close();
                 }
+            }
+            if pressed(&COPY) || copied {
+                self.copy_chosen(ctx);
+            }
+            if pressed(&PASTE) || pasted {
+                self.paste_chosen();
             }
             for (k, f) in [(Key::P, Flag::Picked), (Key::X, Flag::Rejected), (Key::U, Flag::None)] {
                 if key(k) {
@@ -1786,10 +2116,6 @@ impl App {
         if pressed(&RESET) {
             self.reset();
         }
-        let (copied, pasted) = ctx.input(|i| {
-            let any = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
-            (any(|e| matches!(e, egui::Event::Copy)), any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))))
-        });
         if pressed(&COPY) || copied {
             self.copy(ctx);
         }
@@ -1839,7 +2165,9 @@ impl App {
             e.brush.resize(brush);
         }
         if key(Key::Escape) || (e.tool == Tool::Crop && free && key(Key::Enter)) {
-            (e.tool, e.adding) = (Tool::None, false);
+            // Giving up a shape stays on its mask.
+            e.tool = if e.extending.is_some() && e.tool.draws() { Tool::Mask } else { Tool::None };
+            (e.adding, e.extending) = (false, None);
         }
         if let Some(m) = e.zone().filter(|_| free && (key(Key::Delete) || key(Key::Backspace))) {
             self.delete_mask(m);
@@ -1878,6 +2206,7 @@ impl App {
     }
 
     pub fn plan(&mut self, ctx: &Context) {
+        self.fill_areas();
         if let Some(p) = self.editor.placement {
             let gesture = ctx.input(|i| i.pointer.any_down());
             if let Some(d) = self.editor.plan(&self.render, &p, self.now, gesture) {
@@ -1917,6 +2246,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs_f64((n - now).max(0.05)));
         }
         if self.saving.is_empty()
+            && !self.pasting
             && let Some(job) = self.waiting_export.take()
         {
             self.tasks.push(task::start_export(self.dirs.catalog.clone(), job, &self.out));

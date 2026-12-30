@@ -101,6 +101,8 @@ pub fn settings(e: &Edit) -> Value {
         }
         v
     };
+    // The areas found by a model are long, and nothing to read: their name is enough.
+    let e = &Edit { masks: e.masks.iter().cloned().map(crate::params::Mask::for_another_photo).collect(), ..e.clone() };
     difference(named(e), &named(&Edit::default())).unwrap_or_else(|| json!({}))
 }
 

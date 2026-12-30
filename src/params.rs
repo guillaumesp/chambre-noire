@@ -1,4 +1,5 @@
 //! Edit settings: everything is serializable (sidecar file and presets).
+use crate::coverage::Coverage;
 use crate::sidecar::Sidecar;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -153,12 +154,64 @@ pub enum Shape {
     /// Full effect at `from`, none at `to`.
     Linear { from: [f32; 2], to: [f32; 2] },
     Brush { strokes: Vec<Stroke> },
+    /// Found by a model on the photo itself.
+    Auto {
+        target: Area,
+        /// Empty until the model has run, e.g. after the mask was copied from another photo.
+        #[serde(default, skip_serializing_if = "Coverage::is_empty")]
+        coverage: Coverage,
+    },
+}
+
+/// What a model can find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Area {
+    Subject,
+    Sky,
+}
+
+impl Area {
+    pub fn name(self) -> &'static str {
+        match self {
+            Area::Subject => "Sujet",
+            Area::Sky => "Ciel",
+        }
+    }
+}
+
+impl Shape {
+    /// In French, for the user.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Shape::Radial { .. } => "Radial",
+            Shape::Linear { .. } => "Linéaire",
+            Shape::Brush { .. } => "Pinceau",
+            Shape::Auto { target, .. } => target.name(),
+        }
+    }
+
+    /// Still to be computed on this photo.
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Shape::Auto { coverage, .. } if coverage.pixels().is_none())
+    }
+}
+
+/// Shape that changes the area of a mask.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub shape: Shape,
+    /// Taken away from the area instead of added.
+    #[serde(default)]
+    pub subtract: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mask {
     pub name: String,
     pub shape: Shape,
+    /// Applied to `shape` one after the other, before `invert`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
     pub enabled: bool,
     pub invert: bool,
     pub tone: Tone,
@@ -172,12 +225,49 @@ impl Mask {
         Mask {
             name: name.into(),
             shape,
+            parts: vec![],
             enabled: true,
             invert: false,
             tone: Tone::default(),
             temp: 0.0,
             tint: 0.0,
         }
+    }
+
+    /// The first shape, then those of the parts.
+    pub fn shapes(&self) -> impl Iterator<Item = &Shape> {
+        std::iter::once(&self.shape).chain(self.parts.iter().map(|p| &p.shape))
+    }
+
+    pub fn shapes_mut(&mut self) -> impl Iterator<Item = &mut Shape> {
+        std::iter::once(&mut self.shape).chain(self.parts.iter_mut().map(|p| &mut p.shape))
+    }
+
+    /// Whether it acts: without all its areas it would change the wrong part of the photo.
+    pub fn is_active(&self) -> bool {
+        self.enabled && !self.shapes().any(Shape::is_pending)
+    }
+
+    /// Removes a shape, 0 being the first one. False if nothing would be left to add.
+    pub fn remove_shape(&mut self, i: usize) -> bool {
+        if i > 0 {
+            self.parts.remove(i - 1);
+            return true;
+        }
+        let Some(next) = self.parts.iter().position(|p| !p.subtract) else { return false };
+        // What was taken away before it no longer has anything to be taken from.
+        self.shape = self.parts.drain(..=next).next_back().expect("a part").shape;
+        true
+    }
+
+    /// For another photo: what a model found on this one means nothing there.
+    pub fn for_another_photo(mut self) -> Mask {
+        for s in self.shapes_mut() {
+            if let Shape::Auto { coverage, .. } = s {
+                *coverage = Coverage::default();
+            }
+        }
+        self
     }
 }
 
@@ -378,9 +468,7 @@ impl Preset {
         if !self.include_wb {
             e.wb = current.wb;
         }
-        if !self.include_masks {
-            e.masks = current.masks.clone();
-        }
+        e.masks = if self.include_masks { e.masks.into_iter().map(Mask::for_another_photo).collect() } else { current.masks.clone() };
         e
     }
 
@@ -462,5 +550,27 @@ impl Preset {
                 ..Default::default()
             }),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_shape_can_go() {
+        let line = |x: f32| Shape::Linear { from: [x, 0.0], to: [x, 1.0] };
+        let part = |x, subtract| Part { shape: line(x), subtract };
+        let mut m = Mask::new("m", line(0.0));
+        assert!(!m.remove_shape(0));
+        m.parts = vec![part(0.1, true)];
+        assert!(!m.remove_shape(0), "only what is taken away would be left");
+        m.parts = vec![part(0.1, true), part(0.2, false), part(0.3, true)];
+        assert!(m.remove_shape(0));
+        assert_eq!((m.shape.clone(), m.parts.clone()), (line(0.2), vec![part(0.3, true)]));
+        assert!(m.remove_shape(1) && m.parts.is_empty());
+        // Masks of the previous versions are read as they are, and written the same way.
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(!json.contains("parts") && serde_json::from_str::<Mask>(&json).unwrap() == m);
     }
 }

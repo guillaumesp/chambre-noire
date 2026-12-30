@@ -1,4 +1,5 @@
 pub mod color;
+pub mod coverage;
 pub mod denoise;
 pub mod engine;
 pub mod export;
@@ -26,6 +27,8 @@ pub mod mcp;
 pub mod settings;
 pub mod style;
 pub mod thumbnails;
+#[cfg(feature = "gui")]
+pub mod detect;
 #[cfg(feature = "gui")]
 pub mod gui;
 #[cfg(feature = "gui")]

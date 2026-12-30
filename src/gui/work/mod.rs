@@ -1,5 +1,6 @@
 //! Work done away from the interface thread. Each thread reports through [`Event`].
 pub mod catalog;
+pub mod detect;
 pub mod files;
 #[cfg(target_os = "macos")]
 pub mod quit;
@@ -58,6 +59,7 @@ pub enum Event {
     Picked { purpose: files::Purpose, paths: Vec<PathBuf> },
     Adapters(Vec<String>),
     Update(update::News),
+    Detection(detect::News),
     /// Message for the user, in French.
     Notice(String),
 }

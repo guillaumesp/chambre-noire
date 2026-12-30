@@ -7,7 +7,7 @@ use crate::core::Id;
 use crate::gui::app::App;
 use crate::gui::editor::Tool;
 use crate::gui::model::keys::keys;
-use crate::gui::model::session::{Page, Section, cropped};
+use crate::gui::model::session::{Page, Paste, Section, cropped};
 use crate::params::{BAND_HUES, BAND_NAMES, Edit, Look, Tone, WhiteBalance};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Frame, Layout, Margin, Panel, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
@@ -130,6 +130,15 @@ fn tabs(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// What a paste brings along.
+pub fn paste_options(ui: &mut Ui, p: &mut Paste) {
+    ui.label(RichText::new("Coller aussi").color(theme::FAINT));
+    ui.checkbox(&mut p.white_balance, "Balance des blancs");
+    ui.checkbox(&mut p.geometry, "Recadrage");
+    ui.checkbox(&mut p.lens, "Corrections optiques");
+    ui.checkbox(&mut p.masks, "Masques");
+}
+
 fn actions(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         // Four buttons on one line.
@@ -146,14 +155,7 @@ fn actions(app: &mut App, ui: &mut Ui) {
                     app.paste();
                 }
             });
-            let options = ui.menu_button("…", |ui| {
-                ui.label(RichText::new("Coller aussi").color(theme::FAINT));
-                let p = &mut app.paste;
-                ui.checkbox(&mut p.white_balance, "Balance des blancs");
-                ui.checkbox(&mut p.geometry, "Recadrage");
-                ui.checkbox(&mut p.lens, "Corrections optiques");
-                ui.checkbox(&mut p.masks, "Masques");
-            });
+            let options = ui.menu_button("…", |ui| paste_options(ui, &mut app.paste));
             options.response.accessible_name("Options").on_hover_text("Options : ce que « Coller » emporte");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let Some(s) = &app.editor.session else { return };

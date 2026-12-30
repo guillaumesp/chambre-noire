@@ -1,9 +1,13 @@
 //! Long tasks followed by a progress bar: import, export, search of missing files.
 use super::catalog::current;
+use super::detect::{Engine, guarded};
 use super::{Event, Out};
 use crate::core::{Core, Error, Id, Origin, Progress, Request, Response};
 use crate::export::{Options, export};
-use crate::params::Look;
+use crate::coverage::Coverage;
+use crate::gui::model::session::Batch;
+use crate::params::{Area, LensCorrection, Look};
+use crate::raw;
 use crate::renderer::{Choice, Renderer};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,7 +33,12 @@ pub struct ExportReport {
     pub took: Duration,
 }
 
+/// An area found on a photo, seen through these lens corrections.
+pub type Found = (Id, Area, LensCorrection, Coverage);
+
 pub enum Outcome {
+    /// Everything is ready to paste. `None`: cancelled. Then the photos where nothing could be searched.
+    Areas(Option<(Batch, Vec<Found>)>, Vec<String>),
     Library(Request, Result<Response, Error>),
     Exported(ExportReport),
 }
@@ -87,6 +96,39 @@ pub fn library(title: impl Into<String>, dir: PathBuf, request: Request, out: &O
         };
         let result = Core::open(&dir, Origin::Gui).and_then(|mut c| c.execute_with(request.clone(), &mut progress));
         Outcome::Library(request, result)
+    })
+}
+
+/// Finds the areas needed by the masks to paste. Changes nothing.
+pub fn find_areas(dir: PathBuf, engine: Engine, models: PathBuf, batch: Batch, look: Look, out: &Out) -> Task {
+    spawn("Recherche des masques".into(), out, move |t, out| {
+        let (mut found, mut failed) = (vec![], vec![]);
+        let mut core = match Core::open(&dir, Origin::Gui) {
+            Ok(c) => c,
+            Err(e) => return Outcome::Areas(None, vec![e.message]),
+        };
+        let total = batch.photos.len();
+        for (done, (id, path)) in batch.photos.iter().enumerate() {
+            out.send(Event::TaskProgress { task: t.id, progress: Progress { done, total, current: path.clone() } });
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let edit = current(&mut core, *id, look).map(|c| batch.on(&c.0.edit));
+            let result = edit.map_err(|e| e.message).and_then(|edit| {
+                // One photo in memory at a time.
+                let src = guarded(|| raw::load(path))?;
+                for area in batch.areas() {
+                    if t.is_cancelled() {
+                        break;
+                    }
+                    found.push((*id, area, edit.lens, guarded(|| (engine.find)(&models, &src, &edit, area))?));
+                }
+                Ok(())
+            });
+            if t.is_cancelled() {
+                return Outcome::Areas(None, vec![]);
+            }
+            failed.extend(result.err().map(|e| format!("{name} : {e}")));
+        }
+        Outcome::Areas(Some((batch, found)), failed)
     })
 }
 

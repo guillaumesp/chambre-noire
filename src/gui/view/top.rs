@@ -4,7 +4,7 @@ use super::widgets::primary;
 use super::{adjust, dialogs, filmstrip, library, presets, theme, update, viewer};
 use crate::catalog::RecoverFrom;
 use crate::core::Code;
-use crate::gui::app::{App, NoticeAct, Status, Tab};
+use crate::gui::app::{App, Detecting, NoticeAct, Status, Tab};
 use crate::gui::model::keys::keys;
 use crate::gui::work::files;
 use crate::migrate::{self, Stage};
@@ -99,6 +99,15 @@ pub fn shot_line(p: &crate::core::Photo) -> String {
 }
 
 fn tasks(app: &mut App, ui: &mut Ui) {
+    if let (Some(_), Detecting::Downloading { area, done }) = (&app.detection.batch, app.detection.stage.clone()) {
+        let total = crate::detect::model(area).size;
+        let stop = ui.small_button("Annuler").on_hover_text("Arrêter le téléchargement du modèle et le collage").clicked();
+        let text = format!("Modèle {:.0}/{:.0} Mo", done as f64 / 1e6, total as f64 / 1e6);
+        ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(150.0).desired_height(18.0).fill(egui::Color32::from_gray(96)).text(text));
+        if stop {
+            app.cancel_detection();
+        }
+    }
     for t in &app.tasks {
         // Short checks go unnoticed.
         if t.progress.is_none() && t.title.starts_with("Vérification") {

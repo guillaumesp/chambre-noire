@@ -134,6 +134,25 @@ pub enum ShapeChange {
     /// Full effect at `from`, none at `to`.
     Linear { from: [f64; 2], to: [f64; 2] },
     Brush { strokes: Vec<StrokeChange> },
+    /// Found by the application on the photo itself. One the photo already has is kept; a new
+    /// one has no effect until the user opens the photo.
+    Auto { target: AreaChange },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+pub enum AreaChange {
+    Subject,
+    Sky,
+}
+
+/// Shape that changes the area of a mask.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartChange {
+    pub shape: ShapeChange,
+    /// Takes the shape away from the area instead of adding it.
+    #[serde(default)]
+    pub subtract: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -154,6 +173,9 @@ pub struct MaskChange {
     /// Shown to the user, in French.
     pub name: String,
     pub shape: ShapeChange,
+    /// Applied to `shape` one after the other, before `invert`.
+    #[serde(default)]
+    pub parts: Vec<PartChange>,
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default)]

@@ -3,8 +3,8 @@
 //! The photo is uploaded once, each reduction level the first time it is read. A render then only
 //! sends settings, tables and masks. Large images are cut into tiles, which keeps every resource
 //! within the default limits of WebGPU (also those of the device created by `eframe`).
-use crate::engine::{BrushCache, GREY_EV, Guided, LUT_N, Plan, View, output_size};
-use crate::params::{Edit, Mask, Shape, Stroke, Tone};
+use crate::engine::{BrushCache, GREY_EV, Guided, LUT_N, Plan, Raster, View, output_size};
+use crate::params::{Edit, Mask, Shape, Tone};
 use crate::raw::{Level, Source};
 use crate::renderer::{Adapter, Choice, Mode};
 use crate::{color, engine};
@@ -193,9 +193,9 @@ struct Photo {
     levels: Vec<Option<(wgpu::Texture, [usize; 2])>>,
 }
 
-/// Brush masks, one per layer, as 16-bit integers.
+/// Masks drawn point by point, one per layer, as 16-bit integers.
 struct Brushes {
-    layers: Vec<Vec<Stroke>>,
+    layers: Vec<Raster>,
     image: (usize, usize),
     texture: wgpu::Texture,
 }
@@ -514,11 +514,11 @@ fn tone_data(t: &Tone, exposure: f32, temp: f32, tint: f32) -> [[f32; 4]; 3] {
     [[exposure, t.contrast, t.highlights, t.shadows], [t.whites, t.blacks, t.texture, t.clarity], [t.saturation, temp, tint, 0.0]]
 }
 
-/// `layer` and `raster`: place and size of the brush raster, if the mask is one.
-fn mask_data(m: &Mask, tone: &Tone, image: (usize, usize), layer: usize, raster: [usize; 2]) -> MaskData {
+/// `layer`: that of the first raster of the shape, if it has any.
+fn shape_data(shape: &Shape, image: (usize, usize), layer: usize) -> MaskData {
     let (fw, fh) = (image.0 as f32, image.1 as f32);
     let long = fw.max(fh);
-    let (kind, a, b) = match &m.shape {
+    let (kind, a, b) = match shape {
         Shape::Radial { center, radius, angle, feather } => {
             let (s, c) = angle.to_radians().sin_cos();
             let r = radius.map(|r| (r * long).max(1.0));
@@ -528,14 +528,33 @@ fn mask_data(m: &Mask, tone: &Tone, image: (usize, usize), layer: usize, raster:
             let a = [from[0] * fw, from[1] * fh];
             (1, [a[0], a[1], to[0] * fw - a[0], to[1] * fh - a[1]], [0.0; 4])
         }
-        Shape::Brush { .. } => (2, [raster[0] as f32, raster[1] as f32, layer as f32, 0.0], [0.0; 4]),
+        Shape::Brush { .. } | Shape::Auto { .. } => {
+            let [w, h] = engine::raster_size(image);
+            (2, [w as f32, h as f32, layer as f32, (layer + 1) as f32], [0.0; 4])
+        }
     };
-    MaskData {
-        a,
-        b,
-        tone: tone_data(tone, m.tone.exposure, m.temp / 100.0, m.tint / 100.0),
-        kind: [kind, m.invert as u32, 0, 0],
+    MaskData { a, b, kind: [kind, 0, 0, 0], ..Default::default() }
+}
+
+/// The masks, then their parts, and the rasters they refer to.
+fn masks_data(all: &[(&Mask, &Tone)], image: (usize, usize)) -> (Vec<MaskData>, Vec<Raster>) {
+    let (mut masks, mut parts, mut rasters) = (vec![], vec![], vec![]);
+    for (m, tone) in all {
+        let mut d = shape_data(&m.shape, image, rasters.len());
+        rasters.extend(Raster::of(&m.shape, false));
+        d.tone = tone_data(tone, m.tone.exposure, m.temp / 100.0, m.tint / 100.0);
+        d.kind[1..].copy_from_slice(&[m.invert as u32, (all.len() + parts.len()) as u32, m.parts.len() as u32]);
+        masks.push(d);
+        for p in &m.parts {
+            let mut d = shape_data(&p.shape, image, rasters.len());
+            let own = Raster::of(&p.shape, !p.subtract);
+            d.kind[1] = if p.subtract { 0 } else { own.len().max(1) as u32 };
+            rasters.extend(own);
+            parts.push(d);
+        }
     }
+    masks.extend(parts);
+    (masks, rasters)
 }
 
 /// Size of the tiles that cover `w` x `h` with the least work. Multiples of 16, which keeps the
@@ -665,24 +684,25 @@ impl Gpu {
     }
 
     /// Brings the brush layers up to date; only the masks that changed are drawn again.
-    fn brush_layers(&mut self, wanted: Vec<&Vec<Stroke>>, image: (usize, usize)) -> Result<&wgpu::Texture> {
+    fn brush_layers(&mut self, wanted: Vec<Raster>, image: (usize, usize)) -> Result<&wgpu::Texture> {
         let kept = self.brushes.take().filter(|b| b.image == image && b.layers.len() == wanted.len());
         let mut old = kept.unwrap_or_else(|| Brushes {
             layers: vec![],
             image,
             texture: self.core.texture([1, 1, 1], Format::R16Uint, wgpu::TextureUsages::COPY_DST),
         });
-        for (i, &strokes) in wanted.iter().enumerate() {
-            if old.layers.get(i) == Some(strokes) {
+        let [w, h] = engine::raster_size(image);
+        for (i, raster) in wanted.iter().enumerate() {
+            if old.layers.get(i) == Some(raster) {
                 continue;
             }
-            let (w, h, px) = self.raster.raster(strokes, image);
+            let px = raster.draw(image, &mut self.raster);
             if old.layers.len() < wanted.len() && i == 0 {
                 old.texture = self.core.texture([w, h, wanted.len()], Format::R16Uint, wgpu::TextureUsages::COPY_DST);
             }
             self.core.upload(&old.texture, i, [w, h], |y, x| (px[y * w + x] * 65535.0 + 0.5) as u16)?;
         }
-        old.layers = wanted.into_iter().cloned().collect();
+        old.layers = wanted;
         Ok(&self.brushes.insert(old).texture)
     }
 
@@ -699,21 +719,11 @@ impl Gpu {
             .collect();
 
         // Masks, then the one shown as an overlay.
-        let over = overlay.and_then(|i| e.masks.get(i));
+        let over = overlay.and_then(|i| e.masks.get(i)).filter(|m| !m.shapes().any(Shape::is_pending));
         let neutral = Tone::default();
         let all: Vec<(&Mask, &Tone)> = plan.masks.iter().copied().zip(&plan.tones).chain(over.map(|m| (m, &neutral))).collect();
-        let strokes = all.iter().filter_map(|(m, _)| if let Shape::Brush { strokes } = &m.shape { Some(strokes) } else { None });
-        let brushes = self.brush_layers(strokes.collect(), src.size())?;
-        let (raster, brushes) = ([brushes.width() as usize, brushes.height() as usize], array_view(brushes));
-        let mut layer = 0;
-        let mut masks: Vec<MaskData> = all
-            .iter()
-            .map(|(m, t)| {
-                let d = mask_data(m, t, src.size(), layer, raster);
-                layer += matches!(m.shape, Shape::Brush { .. }) as usize;
-                d
-            })
-            .collect();
+        let (mut masks, rasters) = masks_data(&all, src.size());
+        let brushes = array_view(self.brush_layers(rasters, src.size())?);
         if masks.is_empty() {
             masks.push(MaskData::default()); // a binding cannot be empty
         }
@@ -914,7 +924,7 @@ struct Pending {
 mod tests {
     use super::*;
     use crate::engine::render;
-    use crate::engine::tests::{everything, scene, with};
+    use crate::engine::tests::{composed, everything, scene, with};
     use crate::params::{Band, Curve, Geometry, Grade, LensCorrection, Look, WhiteBalance};
     use crate::renderer::{Renderer, Shown};
 
@@ -998,6 +1008,11 @@ mod tests {
             ("ellipse", masks(0)),
             ("gradient", masks(1)),
             ("brush", masks(2)),
+            ("composed mask", with(|e| e.masks = vec![composed()])),
+            ("composed masks", with(|e| {
+                e.masks = vec![all.masks[2].clone(), composed(), all.masks[0].clone(), composed()];
+                e.masks[3].invert = true;
+            })),
             ("inverted masks", with(|e| {
                 e.masks = all.masks.clone();
                 e.masks.iter_mut().for_each(|m| m.invert = true);
@@ -1087,7 +1102,7 @@ mod tests {
                     let Shape::Brush { strokes } = &mut e.masks[2].shape else { unreachable!() };
                     strokes[1].points.push([0.9, 0.9]);
                 }
-                2 => e.masks.push(e.masks[2].clone()),
+                2 => e.masks.extend([e.masks[2].clone(), composed()]),
                 3 => e.masks.truncate(1),
                 _ => {}
             }

@@ -1,6 +1,8 @@
 //! Editing of one photo: current settings, undo history, and what remains to be saved.
 use crate::core::Id;
-use crate::params::{Edit, Geometry, Mask};
+use crate::coverage::Coverage;
+use crate::params::{Area, Edit, Geometry, Mask, Shape};
+use std::path::PathBuf;
 
 /// Settings, as recorded. `saved`: false for a photo never edited, whose settings are the
 /// starting ones.
@@ -112,6 +114,25 @@ impl Session {
         Some(self.go(self.at))
     }
 
+    /// Gives the area found by a model to the masks that wait for it, through the whole
+    /// history: undoing never brings back a mask without its area. Returns what to save.
+    pub fn fill(&mut self, area: Area, found: &Coverage) -> Option<Step> {
+        let give = |e: &mut Edit| {
+            for s in e.masks.iter_mut().flat_map(Mask::shapes_mut).filter(|s| s.is_pending()) {
+                if let Shape::Auto { target, coverage } = s
+                    && *target == area
+                {
+                    *coverage = found.clone();
+                }
+            }
+        };
+        let before = self.recorded().clone();
+        self.steps.iter_mut().for_each(|s| give(&mut s.edit));
+        give(&mut self.edit);
+        give(&mut self.seen);
+        (self.recorded().saved && *self.recorded() != before).then(|| self.recorded().clone())
+    }
+
     /// Settings recorded by another program, or read again: undoing brings the previous ones back.
     pub fn adopt(&mut self, step: Step) {
         if *self.recorded() != step {
@@ -153,10 +174,35 @@ pub fn paste(from: &Edit, to: &Edit, what: Paste) -> Edit {
     if !what.lens {
         e.lens = to.lens;
     }
-    if !what.masks {
-        e.masks = to.masks.clone();
-    }
+    e.masks = if what.masks { e.masks.into_iter().map(Mask::for_another_photo).collect() } else { to.masks.clone() };
     e
+}
+
+/// Settings to paste on photos of the library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    pub photos: Vec<(Id, PathBuf)>,
+    pub from: Edit,
+    pub what: Paste,
+}
+
+impl Batch {
+    pub fn on(&self, to: &Edit) -> Edit {
+        paste(&self.from, to, self.what)
+    }
+
+    /// What has to be found on each photo.
+    pub fn areas(&self) -> Vec<Area> {
+        let mut all = vec![];
+        for s in self.from.masks.iter().filter(|_| self.what.masks).flat_map(Mask::shapes) {
+            if let Shape::Auto { target, .. } = s
+                && !all.contains(target)
+            {
+                all.push(*target);
+            }
+        }
+        all
+    }
 }
 
 /// Groups of settings reset together.
@@ -247,7 +293,7 @@ impl Page {
     }
 
     pub fn modified_mask(self, m: &Mask) -> bool {
-        let mut t = Mask { shape: crate::params::Shape::Brush { strokes: vec![] }, ..m.clone() };
+        let mut t = Mask { shape: crate::params::Shape::Brush { strokes: vec![] }, parts: vec![], ..m.clone() };
         let before = t.clone();
         self.reset_mask(&mut t);
         t != before
@@ -397,5 +443,26 @@ mod tests {
             assert!(!p.modified_mask(&m));
         }
         assert_eq!(m, clean);
+    }
+
+    #[test]
+    fn a_found_area_goes_through_the_history() {
+        let found = Coverage::new(2, 1, &[1.0, 0.0]);
+        let auto = |c: &Coverage| Mask::new("a", Shape::Auto { target: Area::Sky, coverage: c.clone() });
+        let mut from = Edit::default();
+        from.masks.push(auto(&found));
+        let pasted = paste(&from, &Edit::default(), Paste { masks: true, ..Paste::default() });
+        assert!(pasted.masks[0].shape.is_pending(), "that of another photo is not kept");
+        let mut s = Session::new(1, Step { edit: Edit::default(), saved: false });
+        s.edit = pasted;
+        s.commit();
+        s.edit.vibrance = 10.0;
+        s.commit();
+        assert!(s.fill(Area::Subject, &found).is_none() && s.edit.masks[0].shape.is_pending());
+        assert_eq!(s.fill(Area::Sky, &found).unwrap().edit, s.edit);
+        assert!(!s.pending() && s.edit.masks == from.masks);
+        s.undo();
+        assert_eq!((s.edit.masks.clone(), s.edit.vibrance), (from.masks, 0.0));
+        assert!(s.can_redo());
     }
 }

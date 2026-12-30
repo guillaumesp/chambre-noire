@@ -1,11 +1,12 @@
 //! Thread that reads and writes the library. Saves go through it one after the other.
 use super::{Event, Out, starting};
 use crate::catalog::RecoverFrom;
-use crate::core::{Approval, Changed, Core, Error, Filter, Id, Origin, Photo, Request, Response, SetEdit, Sort};
+use crate::core::{Approval, Changed, Core, Error, Failure, Filter, Id, Origin, Photo, Request, Response, SetEdit, Sort};
 use crate::dng;
-use crate::gui::model::session::Step;
+use super::task::Found;
+use crate::gui::model::session::{Batch, Step};
 use crate::migrate::{self, Stage};
-use crate::params::Look;
+use crate::params::{Look, Shape};
 use crate::sidecar::Flag;
 use crate::xmp::ExternalEdit;
 use std::collections::HashMap;
@@ -38,6 +39,8 @@ pub enum Purpose {
     Filmstrip,
     /// Where the edits are kept.
     Storage,
+    /// Settings of a photo to copy.
+    Copy,
     /// A command of the user, reported when it fails.
     Command,
     /// Photo found again: open it.
@@ -64,6 +67,9 @@ pub enum Ask {
     Known { photo: Id, step: Step },
     /// `force`: replaces the settings even if another program changed them.
     Save { photo: Id, step: Step, force: bool, look: Look },
+    /// Pastes settings on photos as one command, answered like [`Ask::Run`]. Here rather than in
+    /// a task: no save of the user can come between the reading and the writing.
+    Paste { batch: Batch, found: Vec<Found>, look: Look },
     Recover(RecoverFrom),
     /// Deletes the catalogue of another version and starts an empty one.
     ReplaceOtherVersion,
@@ -253,6 +259,32 @@ impl Worker {
             (Ask::Run { purpose, request }, Some(c)) => {
                 let result = c.execute(request.clone());
                 self.out.send(Event::Done { purpose, request, result });
+            }
+            (Ask::Paste { batch, found, look }, Some(c)) => {
+                let (mut edits, mut failed) = (vec![], vec![]);
+                for &(photo, _) in &batch.photos {
+                    match current(c, photo, look) {
+                        Ok((step, ..)) => {
+                            let mut edit = batch.on(&step.edit);
+                            let lens = edit.lens;
+                            for s in edit.masks.iter_mut().flat_map(|m| m.shapes_mut()) {
+                                if let Shape::Auto { target, coverage } = s
+                                    && let Some(f) = found.iter().find(|f| (f.0, f.1, f.2) == (photo, *target, lens))
+                                {
+                                    *coverage = f.3.clone();
+                                }
+                            }
+                            edits.push(SetEdit { photo, edit: Some(edit), approval: None });
+                        }
+                        Err(e) => failed.push(Failure { photo, message: e.message }),
+                    }
+                }
+                let request = Request::SetEdits { edits, automatic: false };
+                let mut result = c.execute(request.clone());
+                if let Ok(Response::Changed(c)) = &mut result {
+                    c.failed.append(&mut failed);
+                }
+                self.out.send(Event::Done { purpose: Purpose::Arrange(String::new()), request, result });
             }
             (Ask::Open { paths }, Some(c)) => {
                 let title = match paths.as_slice() {

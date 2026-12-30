@@ -5,7 +5,7 @@ use super::{export, import, theme, update};
 use crate::catalog::fold;
 use crate::collections::{branch, path};
 use crate::core::{Changed, Deletion, Id, Leaving, NodeKind, Photo, Request, Storage, StorageReport};
-use crate::gui::app::App;
+use crate::gui::app::{App, Goal};
 use crate::gui::model::keys::keys;
 use crate::gui::model::prefs::{ExportPrefs, connection};
 use crate::gui::model::session::Step;
@@ -15,7 +15,7 @@ use crate::gui::work::files;
 use crate::gui::work::task::ExportReport;
 use crate::import::ImportReport;
 use crate::migrate::Kept;
-use crate::params::Edit;
+use crate::params::{Area, Edit};
 use crate::renderer::{Choice, Mode};
 use eframe::egui::{self, Context, Grid, RichText, ScrollArea, TextEdit, Ui};
 use crate::update::install::Previous;
@@ -43,6 +43,8 @@ pub enum Dialog {
     TakeBack(Kept),
     /// Before going back to the previous application.
     GoBack(Previous),
+    /// Before the download of the model that finds this area.
+    Model { area: Area, goal: Goal },
     Quit,
     Preferences,
     Shortcuts,
@@ -367,6 +369,28 @@ fn draw(app: &mut App, ctx: &Context, frame: &eframe::Frame, d: &mut Dialog) -> 
         })
         .1,
         Dialog::GoBack(p) => modal(ctx, "precedente", &format!("Revenir à la version {} ?", p.version), 500.0, |ui| close = update::go_back(app, ui, p)).1,
+        Dialog::Model { area, goal } => {
+            let model = crate::detect::model(*area);
+            let title = match area {
+                Area::Subject => "Trouver le sujet automatiquement",
+                Area::Sky => "Trouver le ciel automatiquement",
+            };
+            modal(ctx, "modele", title, 480.0, |ui| {
+                ui.label(format!("Un modèle de {:.0} Mo est nécessaire. Il est téléchargé une seule fois.", model.size as f64 / 1e6));
+                ui.label("La recherche se fait ensuite sur cet ordinateur : vos photos ne sont envoyées nulle part.");
+                ui.label(RichText::new(model.about).small().color(theme::FAINT));
+                footer(ui, |ui| {
+                    if ui.add(primary("Télécharger")).clicked() {
+                        app.download_model(*area, goal.clone());
+                        close = true;
+                    }
+                    if ui.button("Pas maintenant").clicked() {
+                        close = true;
+                    }
+                });
+            })
+            .1
+        }
         Dialog::Quit => modal(ctx, "quitter", "Un travail est en cours", 440.0, |ui| {
             ui.label("Quitter maintenant l’arrêtera. Les fichiers déjà terminés sont conservés.");
             footer(ui, |ui| {

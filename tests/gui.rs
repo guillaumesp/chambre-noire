@@ -24,7 +24,9 @@ use chambre_noire::update::install::{Folder, Message, Pending, Start, at_start, 
 use chambre_noire::update::package::{MAIN, PROGRAMS};
 use chambre_noire::update::{Kind, Setup, Version};
 use releases::{Site, entries, newer, programs, zip};
-use chambre_noire::params::{Edit, Look, Shape, WhiteBalance, sidecar_path};
+use chambre_noire::coverage::Coverage;
+use chambre_noire::gui::work::detect::Engine;
+use chambre_noire::params::{Area, Edit, Look, Part, Shape, WhiteBalance, sidecar_path};
 use chambre_noire::renderer::{Choice, Mode, Settings};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{CursorIcon, Event, Key, MouseWheelSource, MouseWheelUnit, TouchPhase, Modifiers, PointerButton, Pos2, Rect, ViewportCommand, ViewportEvent, pos2, vec2};
@@ -101,6 +103,8 @@ fn photo(seed: u32) -> Vec<u8> {
 const RADIAL: &str = "Nouveau masque radial";
 const LINEAR: &str = "Nouveau masque linéaire";
 const BRUSH: &str = "Nouveau masque au pinceau";
+const SUBJECT: &str = "Nouveau masque du sujet";
+const SKY: &str = "Nouveau masque du ciel";
 
 struct Lab {
     dir: tempfile::TempDir,
@@ -621,6 +625,268 @@ fn every_kind_of_mask_is_drawn_renamed_copied_and_deleted() {
     assert!((center[0] - 0.4).abs() < 0.03, "{center:?}");
     ui.settle();
     assert_eq!(lab.edit(ui.photo()).0, ui.edit());
+}
+
+/// Finds the left half of any photo, without a model.
+fn fake_detection(ui: &mut Ui, installed: bool) {
+    let d = &mut ui.h.state_mut().detection;
+    // The download leaves a file: from then on the model is there.
+    let there = |folder: &Path, _: Area| folder.join("essai").is_file();
+    d.engine = Engine {
+        installed: if installed { |_, _| true } else { there },
+        download: |folder, _, on| {
+            on(1_000_000);
+            std::fs::create_dir_all(folder)?;
+            Ok(std::fs::write(folder.join("essai"), b"")?)
+        },
+        find: |_, _, _, area| {
+            let left: Vec<f32> = (0..W as usize * H as usize).map(|i| f32::from(i % (W as usize) < W as usize / 2)).collect();
+            Ok(Coverage::new(W as usize, H as usize, &if area == Area::Sky { left } else { vec![0.0; left.len()] }))
+        },
+    };
+}
+
+#[test]
+fn the_sky_is_found_then_corrected_with_other_shapes() {
+    let lab = Lab::new();
+    let mut ui = lab.open(&[&lab.photo("a.dng", 1)]);
+    fake_detection(&mut ui, false);
+    ui.click("+ Masque");
+    ui.click(SKY);
+    assert!(ui.edit().masks.is_empty() && matches!(ui.app().dialogs[..], [Dialog::Model { .. }]), "asks before any download");
+    ui.click("Pas maintenant");
+    assert!(ui.app().dialogs.is_empty() && !ui.app().detection.busy());
+    ui.click(SKY);
+    ui.click("Télécharger");
+    ui.wait("the sky", |a| a.editor.zone().is_some());
+    ui.settle();
+    let m = ui.edit().masks.remove(0);
+    assert!(m.name == "Ciel" && matches!(m.shape, Shape::Auto { target: Area::Sky, .. }) && !m.shape.is_pending());
+
+    // Added with the brush, then taken away with an ellipse.
+    ui.click("Ajouter");
+    ui.click("Ajouter au masque : au pinceau");
+    ui.drag(&[ui.at(0.7, 0.5), ui.at(0.8, 0.5), ui.at(0.9, 0.5)]);
+    ui.click("Retirer");
+    ui.click("Retirer du masque : radial");
+    ui.drag(&[ui.at(0.2, 0.5), ui.at(0.25, 0.6), ui.at(0.3, 0.7)]);
+    ui.settle();
+    let m = ui.edit().masks.remove(0);
+    assert_eq!((ui.edit().masks.len(), m.parts.len(), ui.app().editor.part, ui.zone()), (1, 2, 2, Some(0)));
+    assert!(matches!(&m.parts[0], Part { shape: Shape::Brush { strokes }, subtract: false } if strokes.len() == 1));
+    assert!(matches!(m.parts[1], Part { shape: Shape::Radial { .. }, subtract: true }));
+    assert_eq!(lab.edit(ui.photo()).0.masks[0], m, "kept with the photo");
+
+    // Each shape can be chosen, turned around and removed.
+    ui.click("Forme 2 : Pinceau, en plus");
+    assert!(ui.app().editor.brushing());
+    ui.click("Ajouter ou retirer la forme 2");
+    assert!(ui.edit().masks[0].parts[0].subtract);
+    ui.click("Supprimer la forme 3");
+    ui.click("Supprimer la forme 2");
+    assert!(ui.edit().masks[0].parts.is_empty());
+    ui.key(Modifiers::COMMAND, Key::Z);
+    assert_eq!(ui.edit().masks[0].parts.len(), 1);
+    // Giving up a shape stays on the mask.
+    ui.click("Retirer");
+    ui.click("Retirer du masque : linéaire");
+    ui.key(Modifiers::NONE, Key::Escape);
+    assert_eq!((ui.zone(), ui.app().editor.tool, ui.app().editor.extending), (Some(0), Tool::Mask, None));
+
+    ui.click("+ Masque");
+    ui.click(SUBJECT);
+    ui.wait("the answer", |a| !a.detection.busy());
+    assert!(ui.edit().masks.len() == 1 && ui.says("Aucun sujet"));
+}
+
+#[test]
+fn a_mask_from_another_photo_finds_its_own_area() {
+    let lab = Lab::new();
+    let mut ui = lab.open(&[&lab.photo("a.dng", 1), &lab.photo("b.dng", 2)]);
+    fake_detection(&mut ui, true);
+    ui.click("+ Masque");
+    ui.click(SKY);
+    ui.wait("the sky", |a| a.editor.zone().is_some());
+    ui.set("Exposition du masque", 1.0);
+    ui.settle();
+    ui.h.state_mut().paste.masks = true;
+    ui.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+    ui.h.key_press(Key::ArrowRight);
+    ui.wait("the second photo", |a| a.film.at == 1);
+    ui.settle();
+    ui.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    ui.wait("the area", |a| a.editor.session.as_ref().is_some_and(|s| s.edit.masks.first().is_some_and(|m| m.is_active())));
+    ui.settle();
+    let e = ui.edit();
+    assert_eq!((lab.edit(ui.photo()).0, e.masks[0].tone.exposure), (e, 1.0));
+    ui.key(Modifiers::COMMAND, Key::Z);
+    assert!(ui.edit().masks.is_empty(), "a single step");
+}
+
+/// Four photos; the first one is open, with settings and the sky as a mask, and copied from the library.
+fn copied_in_the_library(lab: &Lab, installed: bool) -> (Ui, Vec<Id>) {
+    let files: Vec<PathBuf> = (1..=4).map(|i| lab.photo(&format!("{}.dng", ["a", "b", "c", "d"][i - 1]), i as _)).collect();
+    let mut ui = lab.open(&files.iter().map(|f| f.as_path()).collect::<Vec<_>>());
+    let ids: Vec<Id> = ui.app().film.photos.iter().map(|p| p.id).collect();
+    fake_detection(&mut ui, true);
+    ui.click("+ Masque");
+    ui.click(SKY);
+    ui.wait("the sky", |a| a.editor.zone().is_some());
+    ui.set("Exposition du masque", 1.0);
+    ui.click("Photo entière");
+    ui.set("Contraste", 30.0);
+    // Not saved yet: the copy takes it all the same.
+    fake_detection(&mut ui, installed);
+    ui.key(Modifiers::NONE, Key::G);
+    ui.wait("the grid", |a| a.library.photos.len() == 4);
+    ui.pick(&ids[..1]);
+    ui.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+    ui.wait("the copy", |a| a.clipboard.is_some());
+    assert_eq!(ui.app().clipboard.as_ref().unwrap().tone.contrast, 30.0);
+    (ui, ids)
+}
+
+impl Ui {
+    fn pick(&mut self, ids: &[Id]) {
+        let l = &mut self.h.state_mut().library;
+        l.selected = ids.iter().copied().collect();
+        self.steps(2);
+    }
+    /// The panel of information may show the name too.
+    fn photo_menu(&mut self, name: &str) {
+        self.h.query_all_by_label(name).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click_secondary();
+        self.steps(3);
+    }
+    fn paste_on(&mut self, ids: &[Id]) {
+        self.pick(ids);
+        self.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    }
+}
+
+#[test]
+fn settings_are_pasted_on_many_photos_at_once() {
+    let lab = Lab::new();
+    let (mut ui, ids) = copied_in_the_library(&lab, true);
+    let before = lab.entries();
+    let first = lab.edit(ids[0]);
+    // The photo open in the other tab is part of them.
+    ui.paste_on(&ids);
+    ui.wait("the paste", |a| a.all_saved());
+    assert!(ui.says("Réglages collés sur 3 photos"), "the first one already has them");
+    assert_eq!(lab.entries(), before + 1);
+    for &p in &ids[1..] {
+        let (e, saved) = lab.edit(p);
+        assert!(saved && e.tone.contrast == 30.0 && e.masks.is_empty(), "masks only when asked for");
+    }
+    assert_eq!(lab.edit(ids[0]), first, "its own mask is kept");
+
+    // Cancelled, then done again, all together.
+    ui.key(Modifiers::COMMAND, Key::Z);
+    ui.wait("the undo", |a| a.library.history.undone.len() == 1);
+    assert!(ids[1..].iter().all(|&p| !lab.edit(p).1));
+    ui.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    ui.wait("the redo", |a| a.library.history.done.len() == 1);
+    assert!(ids[1..].iter().all(|&p| lab.edit(p).0.tone.contrast == 30.0));
+    ui.paste_on(&ids);
+    ui.wait("the answer", |a| a.all_saved());
+    assert!(ui.says("Ces photos ont déjà ces réglages."));
+    // Same from the menu of the selection.
+    ui.h.state_mut().clipboard = None;
+    ui.pick(&ids[..1]);
+    ui.photo_menu("a.dng");
+    ui.click("Copier les réglages");
+    ui.wait("the copy", |a| a.clipboard.is_some());
+    ui.h.state_mut().clipboard.as_mut().unwrap().vibrance = 7.0;
+    ui.pick(&ids[2..]);
+    ui.photo_menu("c.dng");
+    assert!(!ui.has("Copier les réglages"), "only from one photo");
+    ui.click("Coller les réglages");
+    ui.wait("the paste", |a| a.all_saved());
+    assert!([ids[2], ids[3]].iter().all(|&p| lab.edit(p).0.vibrance == 7.0) && lab.edit(ids[1]).0.vibrance == 0.0);
+    ui.pick(&ids[..2]);
+    ui.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+    assert!(ui.says("Choisissez une seule photo"));
+}
+
+#[test]
+fn the_open_photo_follows_a_paste_made_in_the_library() {
+    let lab = Lab::new();
+    let (mut ui, ids) = copied_in_the_library(&lab, true);
+    ui.h.state_mut().clipboard.as_mut().unwrap().tone.contrast = -20.0;
+    ui.paste_on(&ids);
+    ui.wait("the paste", |a| a.all_saved() && a.editor.session.as_ref().unwrap().edit.tone.contrast == -20.0);
+    assert!(!ui.says("autre programme"));
+    // Going on with it is no conflict.
+    ui.key(Modifiers::NONE, Key::D);
+    ui.settle();
+    assert_eq!(ui.edit().tone.contrast, -20.0);
+    ui.set("Contraste", 5.0);
+    ui.settle();
+    assert!(ui.app().dialogs.is_empty() && lab.edit(ui.photo()).0.tone.contrast == 5.0);
+}
+
+#[test]
+fn thumbnails_follow_a_paste_and_its_undo() {
+    let lab = Lab::new();
+    let (mut ui, ids) = copied_in_the_library(&lab, true);
+    let current = |lab: &Lab| {
+        let r = lab.core(Origin::Gui).execute(Request::Thumbnails { photos: ids.clone().into() });
+        let Ok(Response::Thumbnails { thumbnails }) = r else { panic!() };
+        thumbnails.iter().filter(|t| t.current).count()
+    };
+    let shown = |ui: &mut Ui| ids[3..].iter().map(|&p| ui.h.state_mut().gallery.get(p, 100.0).map(|t| t.id())).collect::<Vec<_>>();
+    ui.wait("the thumbnails", |_| current(&lab) == 4);
+    ui.steps(60);
+    let before = shown(&mut ui);
+    assert!(before.iter().all(|t| t.is_some()));
+    ui.h.state_mut().clipboard.as_mut().unwrap().tone.exposure = -3.0;
+    ui.paste_on(&ids);
+    ui.wait("the paste", |a| a.all_saved());
+    ui.wait("their thumbnails", |_| current(&lab) == 4);
+    ui.steps(60);
+    let after = shown(&mut ui);
+    assert_ne!(before, after);
+    ui.key(Modifiers::COMMAND, Key::Z);
+    ui.wait("the undo", |a| a.library.history.undone.len() == 1);
+    ui.wait("their thumbnails", |_| current(&lab) == 4);
+    ui.steps(60);
+    assert_ne!(shown(&mut ui), after);
+}
+
+#[test]
+fn a_paste_on_many_photos_finds_the_sky_of_each() {
+    let lab = Lab::new();
+    let (mut ui, ids) = copied_in_the_library(&lab, false);
+    ui.h.state_mut().paste.masks = true;
+    ui.paste_on(&ids[1..]);
+    assert!(matches!(ui.app().dialogs[..], [Dialog::Model { .. }]));
+    ui.click("Pas maintenant");
+    assert!(ids[1..].iter().all(|&p| !lab.edit(p).1) && ui.app().all_saved());
+    ui.paste_on(&ids[1..]);
+    ui.click("Télécharger");
+    ui.wait("the paste", |a| !a.library.history.done.is_empty() && a.all_saved());
+    for &p in &ids[1..] {
+        let m = &lab.edit(p).0.masks[0];
+        assert!(m.is_active() && m.tone.exposure == 1.0);
+    }
+    assert_eq!(ui.app().library.history.done.len(), 1);
+
+    // A photo out of reach does not stop the others, and a cancelled paste changes nothing.
+    ui.h.state_mut().clipboard.as_mut().unwrap().tone.contrast = 12.0;
+    std::fs::remove_file(lab.path("photos/c.dng")).unwrap();
+    ui.paste_on(&ids[1..]);
+    ui.wait("the second paste", |a| a.all_saved());
+    assert!(ui.says("non calculé sur 1 photo"));
+    assert!([ids[1], ids[3]].iter().all(|&p| lab.edit(p).0.tone.contrast == 12.0 && lab.edit(p).0.masks[0].is_active()));
+    ui.h.state_mut().clipboard.as_mut().unwrap().tone.contrast = 50.0;
+    ui.h.state_mut().detection.engine.find = |_, _, _, _| {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(Coverage::new(1, 1, &[1.0]))
+    };
+    ui.paste_on(&ids[1..]);
+    ui.app().tasks.iter().for_each(|t| t.cancel());
+    ui.wait("the end", |a| a.all_saved());
+    assert!(ui.says("aucune photo n’a été changée") && lab.edit(ids[1]).0.tone.contrast == 12.0);
 }
 
 #[test]
@@ -3553,6 +3819,99 @@ fn captures_of_the_flags() {
     ui.click("Fermer");
     ui.click("Classement et informations");
     shot(&mut ui, "9-panneau-940x600");
+}
+
+/// `SHOTS=folder PHOTOS=folder cargo test --test gui -- --ignored areas_with_the_models`: downloads
+/// the models for good, and shows what they find on the first photo, then on the others by pasting.
+#[test]
+#[ignore]
+fn areas_with_the_models() {
+    let out = PathBuf::from(std::env::var("SHOTS").unwrap());
+    let lab = Lab::new();
+    let mut copies = vec![];
+    std::fs::create_dir_all(lab.path("photos")).unwrap();
+    for f in std::fs::read_dir(std::env::var("PHOTOS").unwrap()).unwrap().flatten() {
+        let to = lab.path("photos").join(f.file_name());
+        std::fs::copy(f.path(), &to).unwrap();
+        copies.push(to);
+    }
+    copies.sort();
+    let b = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.25).wgpu();
+    let mut ui = lab.launch_with(&copies.iter().map(|c| c.as_path()).collect::<Vec<_>>(), None, b);
+    ui.settle();
+    let shot = |ui: &mut Ui, name: &str| {
+        for _ in 0..30 {
+            ui.steps(1);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        ui.h.render().unwrap().save(out.join(format!("{name}.png"))).unwrap();
+    };
+    let found = |ui: &mut Ui, what: &str| {
+        let start = Instant::now();
+        while ui.app().detection.busy() {
+            assert!(start.elapsed() < Duration::from_secs(300), "{what}");
+            ui.steps(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!("{what}: {:.1?}, {:?}", start.elapsed(), ui.app().detection.stage);
+        ui.settle();
+    };
+    ui.click("+ Masque");
+    shot(&mut ui, "1-choix");
+    ui.click(SKY);
+    shot(&mut ui, "2-question");
+    ui.click("Télécharger");
+    ui.steps(5);
+    shot(&mut ui, "3-telechargement");
+    found(&mut ui, "sky");
+    shot(&mut ui, "4-ciel");
+    ui.click("Retirer");
+    shot(&mut ui, "5-retirer");
+    ui.click("Retirer du masque : au pinceau");
+    ui.drag(&[ui.at(0.3, 0.2), ui.at(0.4, 0.25), ui.at(0.5, 0.2)]);
+    ui.click("Ajouter");
+    ui.click("Ajouter au masque : radial");
+    ui.drag(&[ui.at(0.5, 0.75), ui.at(0.55, 0.8), ui.at(0.62, 0.85)]);
+    ui.settle();
+    shot(&mut ui, "6-compose");
+    ui.set("Exposition du masque", -1.2);
+    ui.settle();
+    shot(&mut ui, "7-regle");
+    ui.click("+ Masque");
+    ui.click(SUBJECT);
+    ui.click("Télécharger");
+    found(&mut ui, "subject");
+    shot(&mut ui, "8-sujet");
+    assert_eq!(ui.edit().masks.len(), 2);
+    let ids: Vec<Id> = ui.app().film.photos.iter().map(|p| p.id).collect();
+    ui.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+    ui.key(Modifiers::NONE, Key::G);
+    ui.wait("the grid", |a| a.library.photos.len() == ids.len());
+    ui.h.state_mut().paste.masks = true;
+    ui.pick(&ids[1..]);
+    let name = ui.app().film.photos[1].name.clone();
+    ui.photo_menu(&name);
+    shot(&mut ui, "9-menu");
+    let start = Instant::now();
+    ui.click("Coller les réglages");
+    shot(&mut ui, "10-recherche");
+    ui.wait("the paste", |a| a.all_saved());
+    eprintln!("{} photos: {:.1?}", ids.len() - 1, start.elapsed());
+    shot(&mut ui, "11-colle");
+    assert!(ids[1..].iter().all(|&p| lab.edit(p).0.masks.iter().all(|m| m.is_active())));
+    for i in 1..ids.len() {
+        ui.pick(&ids[i..=i]);
+        ui.key(Modifiers::NONE, Key::D);
+        ui.settle();
+        ui.h.state_mut().editor.select_mask(0);
+        ui.h.state_mut().editor.overlay = true;
+        ui.settle();
+        shot(&mut ui, &format!("12-{i}-ciel"));
+        ui.h.state_mut().editor.select_mask(1);
+        ui.settle();
+        shot(&mut ui, &format!("12-{i}-sujet"));
+        ui.key(Modifiers::NONE, Key::G);
+    }
 }
 
 /// `SHOTS=folder PHOTOS=folder cargo test --test gui -- --ignored screenshots`: images of the

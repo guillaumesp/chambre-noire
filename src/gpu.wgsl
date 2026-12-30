@@ -40,7 +40,8 @@ struct Pass {
 }
 
 struct Mask {
-    // Ellipse: center, radii. Gradient: start, vector. Brush: raster size, layer.
+    // Ellipse: center, radii. Gradient: start, vector. Raster: size, layer, layer of what the
+    // strokes touch.
     a: vec4f,
     // Ellipse: sine, cosine, start of the fade.
     b: vec4f,
@@ -48,7 +49,8 @@ struct Mask {
     // whites, blacks, texture, clarity
     // saturation, temperature, tint
     tone: array<vec4f, 3>,
-    // Shape, inverted.
+    // Shape, inverted, first part, number of parts. For a part: shape, then how it changes the
+    // area: 0 takes away, 1 adds, 2 paints over.
     kind: vec4u,
 }
 
@@ -206,7 +208,20 @@ fn sensor(p: vec2f) -> vec3f {
 
 // ---------------------------------------------------------------- masks
 
-fn mask_at(n: u32, p: vec2f) -> f32 {
+fn raster_at(size: vec2f, layer: u32, p: vec2f) -> f32 {
+    let last = size - 1.0;
+    let q = clamp(p / vec2f(u.affine[0].w, u.affine[1].w) * size - 0.5, vec2f(0.0), last);
+    let i = vec2u(q);
+    let j = min(i + 1u, vec2u(last));
+    let t = q - vec2f(i);
+    let a = f32(textureLoad(brushes, i, layer, 0).x);
+    let b = f32(textureLoad(brushes, vec2u(j.x, i.y), layer, 0).x);
+    let c = f32(textureLoad(brushes, vec2u(i.x, j.y), layer, 0).x);
+    let e = f32(textureLoad(brushes, j, layer, 0).x);
+    return mix(mix(a, b, t.x), mix(c, e, t.x), t.y) / 65535.0;
+}
+
+fn shape_at(n: u32, p: vec2f) -> f32 {
     let m = masks[n];
     let d = p - m.a.xy;
     var v: f32;
@@ -219,20 +234,24 @@ fn mask_at(n: u32, p: vec2f) -> f32 {
             v = 1.0 - smooth_(0.0, 1.0, dot(d, m.a.zw) / max(dot(m.a.zw, m.a.zw), 1.0));
         }
         default: {
-            let last = m.a.xy - 1.0;
-            let q = clamp(p / vec2f(u.affine[0].w, u.affine[1].w) * m.a.xy - 0.5, vec2f(0.0), last);
-            let i = vec2u(q);
-            let j = min(i + 1u, vec2u(last));
-            let t = q - vec2f(i);
-            let layer = u32(m.a.z);
-            let a = f32(textureLoad(brushes, i, layer, 0).x);
-            let b = f32(textureLoad(brushes, vec2u(j.x, i.y), layer, 0).x);
-            let c = f32(textureLoad(brushes, vec2u(i.x, j.y), layer, 0).x);
-            let e = f32(textureLoad(brushes, j, layer, 0).x);
-            v = mix(mix(a, b, t.x), mix(c, e, t.x), t.y) / 65535.0;
+            v = raster_at(m.a.xy, u32(m.a.z), p);
         }
     }
-    return select(v, 1.0 - v, m.kind.y != 0u);
+    return v;
+}
+
+fn mask_at(n: u32, p: vec2f) -> f32 {
+    let kind = masks[n].kind;
+    var v = shape_at(n, p);
+    for (var i = kind.z; i < kind.z + kind.w; i++) {
+        let w = shape_at(i, p);
+        switch masks[i].kind.y {
+            case 0u: { v *= 1.0 - w; }
+            case 1u: { v += w * (1.0 - v); }
+            default: { v = v * (1.0 - raster_at(masks[i].a.xy, u32(masks[i].a.w), p)) + w; }
+        }
+    }
+    return select(v, 1.0 - v, kind.y != 0u);
 }
 
 // ---------------------------------------------------------------- sensor to working space

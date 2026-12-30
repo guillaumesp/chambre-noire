@@ -7,6 +7,7 @@ use super::{collections, dialogs, large, marks, theme};
 use crate::catalog::fold;
 use crate::core::{NodeKind, Request, SortKey, Target};
 use crate::gui::app::App;
+use crate::gui::model::keys::keys;
 use crate::gui::model::library::{Filters, FlagKind, LABELS, Mark, Place, Scroll, day, label_name};
 use crate::gui::model::tree::{Dragged, Naming};
 use crate::gui::work::catalog::Purpose;
@@ -538,6 +539,15 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     if ui.button("Exporter…").clicked() {
         app.ask_export();
     }
+    ui.separator();
+    if ids.len() == 1 && ui.button("Copier les réglages").on_hover_text(keys("Ctrl+C")).clicked() {
+        app.copy_chosen(ui.ctx());
+    }
+    let paste = ui.add_enabled(app.clipboard.is_some(), Button::new("Coller les réglages"));
+    if paste.on_hover_text(keys("Sur toutes les photos choisies (Ctrl+V)")).on_disabled_hover_text("Copiez d’abord des réglages").clicked() {
+        app.paste_chosen();
+    }
+    ui.menu_button("Options de collage", |ui| super::adjust::paste_options(ui, &mut app.paste));
     ui.separator();
     let flags = [(Flag::Picked, Icon::Flag, "Retenir"), (Flag::Rejected, Icon::Cross, "Rejeter"), (Flag::None, Icon::NoFlag, "Enlever le drapeau")];
     for (flag, icon, text) in flags {

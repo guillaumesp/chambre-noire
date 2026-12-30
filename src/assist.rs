@@ -2,7 +2,7 @@
 //! the user's answer. Settings chosen by hand are never replaced without that answer.
 use crate::core::{Changed, Code, Conflict, Core, Error, Failure, Id, Loaded, OnProgress, Origin, Own, Progress, Response, Target, invalid, parse, resolve};
 use crate::media::{Context, Shot};
-use crate::params::{Edit, Preset, Tone, WhiteBalance};
+use crate::params::{Area, Edit, Mask, Preset, Shape, Tone, WhiteBalance};
 use crate::settings::Assistant;
 use crate::style::{Doubt, DoubtKind, Evaluation, Example, Group, Neighbour, Style, Suggestion};
 use anyhow::{Context as _, Result, bail};
@@ -124,7 +124,17 @@ pub fn merge(current: &Edit, changes: &Value) -> Result<Edit> {
         return invalid("Réglages invalides : un objet JSON est attendu.");
     }
     put(&mut v, changes, "")?;
-    let e: Edit = serde_json::from_value(v).map_err(|e| Error::new(Code::Invalid, format!("Réglages invalides : {e}")))?;
+    let mut e: Edit = serde_json::from_value(v).map_err(|e| Error::new(Code::Invalid, format!("Réglages invalides : {e}")))?;
+    // Changes never hold what a model found: it is taken back from the current masks.
+    let found = |t: Area| {
+        let all = current.masks.iter().flat_map(Mask::shapes);
+        all.filter(|s| !s.is_pending()).find_map(|s| if let Shape::Auto { target, coverage } = s { (*target == t).then(|| coverage.clone()) } else { None })
+    };
+    for s in e.masks.iter_mut().flat_map(Mask::shapes_mut).filter(|s| s.is_pending()) {
+        if let Shape::Auto { target, coverage } = s {
+            *coverage = found(*target).unwrap_or_default();
+        }
+    }
     check(&e, current)?;
     Ok(e)
 }
@@ -541,6 +551,20 @@ fn protect(l: &Loaded, confidence: &mut f32, doubts: &mut Vec<Doubt>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_found_area_survives_the_changes_of_an_assistant() {
+        let coverage = crate::coverage::Coverage::new(2, 1, &[1.0, 0.0]);
+        let mut e = Edit::default();
+        e.masks.push(Mask::new("Ciel", Shape::Auto { target: Area::Sky, coverage: coverage.clone() }));
+        let sent = serde_json::json!({"masks": [
+            {"name": "Ciel", "shape": {"Auto": {"target": "Sky"}}, "enabled": true, "invert": false, "tone": Tone::default(), "temp": 10.0, "tint": 0.0,
+             "parts": [{"shape": {"Auto": {"target": "Subject"}}, "subtract": true}]},
+        ]});
+        let m = merge(&e, &sent).unwrap().masks.remove(0);
+        assert_eq!((m.temp, &m.shape), (10.0, &e.masks[0].shape));
+        assert!(m.parts[0].subtract && m.parts[0].shape.is_pending());
+    }
 
     #[test]
     fn partial_settings_are_merged() {

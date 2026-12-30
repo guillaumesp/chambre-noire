@@ -8,6 +8,8 @@
 
 ## Ce que fait le logiciel
 - **Édition** : lumière, courbe, couleur, détails, corrections optiques, recadrage et masques, avec annulation.
+- **Masques** : sujet et ciel trouvés automatiquement, pinceau, radial et linéaire. Un masque peut réunir plusieurs formes, ajoutées ou retirées.
+- **Copier et coller les réglages** : d'une photo à une autre, ou sur toutes les photos choisies dans la bibliothèque, avec annulation en une fois.
 - **Bibliothèque** : grille, photo en grand, notes, drapeaux, tags, filtres, tri, collections et groupes de collections imbriqués.
 - **Retouches sans toucher aux photos** : aucune fonction ne modifie, ne déplace ou ne supprime une photo originale. Les retouches sont enregistrées dans la bibliothèque (SQLite) ou, au choix, dans un fichier `.cn.json` à côté de chaque photo.
 - **Mise à niveau sûre** : l'ancienne bibliothèque est copiée avant chaque changement de format et peut être reprise depuis les Préférences.
@@ -61,6 +63,9 @@ Au démarrage, une fois par jour au plus, l'application demande à GitHub quelle
 **Sur Mac**, l'application annonce la nouvelle version et ouvre la page des versions, mais ne s'installe pas elle-même : téléchargez le fichier, quittez Chambre noire, puis remplacez-la dans le dossier Applications. macOS peut demander à nouveau de l'autoriser. Votre bibliothèque est rangée ailleurs et n'est pas touchée par ce remplacement.
 
 L'installation automatique demande un dossier où l'application peut écrire. Ailleurs, ou si vous avez compilé le programme, elle indique seulement la page des versions.
+
+## Masques automatiques
+Au premier usage de « Sujet » ou de « Ciel », l'application propose de télécharger un modèle (179 et 237 Mo) depuis GitHub ou Hugging Face. Rien n'est téléchargé sans votre accord. La recherche se fait ensuite sur votre ordinateur : vos photos ne sont pas envoyées.
 
 ## Compiler
 Il faut Rust 1.95 et, sous Windows, les outils de compilation C++ de Visual Studio ; sur Mac, ceux de Xcode (`xcode-select --install`). `packaging/macos/bundle.sh` fait ensuite l'application Mac.

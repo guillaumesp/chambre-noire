@@ -3,15 +3,15 @@ use super::icons::{self, Icon};
 use super::widgets::{Param, Rail, group, mark};
 use super::{adjust, theme};
 use crate::engine::Frame;
-use crate::gui::app::App;
+use crate::gui::app::{App, Detecting, Goal};
 use crate::gui::editor::{Drag, Tool};
 use crate::gui::model::keys::keys;
 use crate::gui::model::mask::{self, Brush, Handle};
 use crate::gui::model::session::{Page, free_name};
 use crate::gui::model::viewport::Placement;
-use crate::params::Shape;
+use crate::params::{Area, Shape};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Layout, Painter, PointerButton, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
+    self, Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, PointerButton, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
     pos2, vec2,
 };
 
@@ -28,46 +28,108 @@ pub fn zones(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new("Zone réglée").color(theme::FAINT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let e = &mut app.editor;
-                let open = e.adding || e.tool.draws();
+                let open = e.adding || (e.tool.draws() && e.extending.is_none());
                 if ui.add(egui::Button::selectable(open, "+ Masque")).on_hover_text("Limiter des réglages à une partie de la photo").clicked() {
                     e.adding = !open;
+                    e.extending = None;
                     if e.tool.draws() {
                         (e.tool, e.grip) = (Tool::None, None);
                     }
                 }
             });
         });
-        if app.editor.adding || app.editor.tool.draws() {
-            shapes(app, ui);
+        if app.editor.extending.is_none() && (app.editor.adding || app.editor.tool.draws()) {
+            shapes(app, ui, "Nouveau masque");
         }
+        detection(app, ui);
         list(app, ui);
     });
 }
 
-fn shapes(app: &mut App, ui: &mut Ui) {
+/// What a new shape can be, with the end of its name for screen readers.
+const KINDS: [(Icon, &str, &str, &str); 5] = [
+    (Icon::Subject, "Sujet", "du sujet", "Trouvé automatiquement : personne, animal, objet principal"),
+    (Icon::Sky, "Ciel", "du ciel", "Trouvé automatiquement"),
+    (Icon::Brush, "Pinceau", "au pinceau", "Peignez la zone à retoucher"),
+    (Icon::Radial, "Radial", "radial", "Tracez une ellipse sur l’image"),
+    (Icon::Linear, "Linéaire", "linéaire", "Tracez un dégradé sur l’image"),
+];
+
+pub fn icon(shape: &Shape) -> Icon {
+    match shape {
+        Shape::Radial { .. } => Icon::Radial,
+        Shape::Linear { .. } => Icon::Linear,
+        Shape::Brush { .. } => Icon::Brush,
+        Shape::Auto { target: Area::Subject, .. } => Icon::Subject,
+        Shape::Auto { target: Area::Sky, .. } => Icon::Sky,
+    }
+}
+
+/// Choice of a shape. `what` begins the name of each button.
+fn shapes(app: &mut App, ui: &mut Ui, what: &str) {
+    let mut chosen = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let w = (ui.available_width() - 8.0) / 3.0;
-        let mut button = |name: &str, full: &str, hint: &str, on: bool| {
-            let b = egui::Button::selectable(on, name).frame_when_inactive(true);
-            ui.add_sized([w, 26.0], b).accessible_name(full).on_hover_text(hint).clicked()
-        };
-        for (tool, name, full, hint) in [
-            (Tool::NewRadial, "Radial", "Nouveau masque radial", "Tracez une ellipse sur l’image"),
-            (Tool::NewLinear, "Linéaire", "Nouveau masque linéaire", "Tracez un dégradé sur l’image"),
-        ] {
-            if button(name, full, hint, app.editor.tool == tool) {
-                app.editor.set_tool(tool);
-            }
-        }
-        if button("Pinceau", "Nouveau masque au pinceau", "Peignez la zone à retoucher", false) {
-            app.add_mask(Shape::Brush { strokes: vec![] });
+        let n = KINDS.len() as f32;
+        let w = (ui.available_width() - 4.0 * (n - 1.0)) / n;
+        for (icon, name, full, hint) in KINDS {
+            let on = matches!((icon, app.editor.tool), (Icon::Radial, Tool::NewRadial) | (Icon::Linear, Tool::NewLinear));
+            let free = !matches!(icon, Icon::Subject | Icon::Sky) || !app.detection.busy();
+            ui.add_enabled_ui(free, |ui| {
+                let (rect, r) = ui.allocate_exact_size(vec2(w, 46.0), Sense::click());
+                r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, format!("{what} {full}")));
+                let v = ui.style().interact_selectable(&r, on);
+                ui.painter().rect(rect, 4.0, v.weak_bg_fill, if r.has_focus() { v.bg_stroke } else { Stroke::NONE }, StrokeKind::Inside);
+                icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), vec2(20.0, 20.0)), icon, v.text_color());
+                ui.painter().text(pos2(rect.center().x, rect.bottom() - 10.0), Align2::CENTER_CENTER, name, FontId::proportional(11.5), v.text_color());
+                if r.on_hover_text(hint).clicked() {
+                    chosen = Some(icon);
+                }
+            });
         }
     });
+    match chosen {
+        Some(Icon::Radial) => app.editor.set_tool(Tool::NewRadial),
+        Some(Icon::Linear) => app.editor.set_tool(Tool::NewLinear),
+        Some(Icon::Brush) => app.add_mask(Shape::Brush { strokes: vec![] }),
+        Some(Icon::Subject) => app.add_area(Area::Subject),
+        Some(Icon::Sky) => app.add_area(Area::Sky),
+        _ => {}
+    }
     if app.editor.tool.draws() {
         ui.label(RichText::new("Tracez-le sur l’image, ou Entrée pour le placer au centre.").small().color(theme::FAINT));
     }
     ui.add_space(3.0);
+}
+
+/// Search in progress, or why it failed.
+fn detection(app: &mut App, ui: &mut Ui) {
+    let mut stop = false;
+    match app.detection.stage.clone() {
+        Detecting::Idle => return,
+        Detecting::Searching(area) => drop(ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(match area {
+                Area::Subject => "Recherche du sujet…",
+                Area::Sky => "Recherche du ciel…",
+            });
+        })),
+        Detecting::Downloading { area, done } => drop(ui.horizontal(|ui| {
+            let total = crate::detect::model(area).size;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                stop = ui.button("Annuler").on_hover_text("Arrêter le téléchargement du modèle").clicked();
+                let text = format!("Modèle : {:.0} / {:.0} Mo", done as f64 / 1e6, total as f64 / 1e6);
+                ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(ui.available_width()).desired_height(18.0).fill(Color32::from_gray(96)).text(text));
+            });
+        })),
+        Detecting::Failed(message) => {
+            ui.add(egui::Label::new(RichText::new(message).color(theme::ERROR)).wrap());
+            stop = ui.button("Fermer").clicked();
+        }
+    }
+    if stop {
+        app.cancel_detection();
+    }
 }
 
 /// Name of a zone, on the left of its row. `right` is the room kept for its buttons.
@@ -150,13 +212,8 @@ fn list(app: &mut App, ui: &mut Ui) {
         for (i, m) in s.edit.masks.iter_mut().enumerate() {
             let selected = zone == Some(i);
             let naming = e.renaming == Some(i);
-            let kind = match m.shape {
-                Shape::Radial { .. } => Icon::Radial,
-                Shape::Linear { .. } => Icon::Linear,
-                Shape::Brush { .. } => Icon::Brush,
-            };
             let row = Row {
-                icon: kind,
+                icon: icon(&m.shape),
                 name: &m.name,
                 full_name: format!("Masque {}", m.name),
                 selected,
@@ -230,19 +287,105 @@ fn list(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Shapes of a mask, and the settings of the selected one.
+fn area(app: &mut App, ui: &mut Ui, i: usize) {
+    let mut delete = None;
+    let e = &mut app.editor;
+    let Some(m) = e.session.as_mut().and_then(|s| s.edit.masks.get_mut(i)) else { return };
+    let n = m.parts.len() + 1;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = GAP;
+        for k in 0..n {
+            let (kind, name) = m.shapes().nth(k).map(|s| (icon(s), s.name())).expect("a shape");
+            let subtract = k > 0 && m.parts[k - 1].subtract;
+            let sign = if subtract { "moins" } else { "plus" };
+            let row = Row {
+                icon: kind,
+                name,
+                full_name: format!("Forme {} : {name}, en {sign}", k + 1),
+                selected: n > 1 && e.part == k,
+                enabled: true,
+                changed: false,
+                right: if n > 1 { 2.0 * BUTTON } else { 0.0 },
+            };
+            let (r, buttons) = row.show(ui, usize::MAX - 1 - k, false);
+            if n == 1 {
+                continue;
+            }
+            if r.clicked() {
+                (e.part, e.grip) = (k, None);
+                if e.tool.draws() {
+                    (e.tool, e.extending) = (Tool::Mask, None);
+                }
+            }
+            let mut ui = ui.new_child(UiBuilder::new().id_salt(("forme", k)).max_rect(buttons).layout(Layout::left_to_right(Align::Center)));
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (icon, hint) = if subtract { (Icon::Minus, "Retirée de la zone") } else { (Icon::Plus, "Ajoutée à la zone") };
+            if k == 0 {
+                // The first one is what the others change.
+                let rect = Rect::from_center_size(buttons.left_center() + vec2(BUTTON * 0.5, 0.0), vec2(16.0, 16.0));
+                icons::paint(ui.painter(), rect, icon, theme::FAINT);
+                ui.add_space(BUTTON);
+            } else if icons::button(&mut ui, icon, &format!("Ajouter ou retirer la forme {}", k + 1), false, hint).clicked() {
+                m.parts[k - 1].subtract ^= true;
+            }
+            if icons::button(&mut ui, Icon::Trash, &format!("Supprimer la forme {}", k + 1), false, "").clicked() {
+                delete = Some(k);
+            }
+        }
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let w = (ui.available_width() - 4.0) / 2.0;
+            for (subtract, icon, name, hint) in [
+                (false, Icon::Plus, "Ajouter", "Étendre la zone avec une autre forme, ou au pinceau"),
+                (true, Icon::Minus, "Retirer", "Enlever une forme de la zone, ou la gommer au pinceau"),
+            ] {
+                let on = e.extending == Some(subtract);
+                let b = egui::Button::selectable(on, (icons::atom(icon), name)).frame_when_inactive(true);
+                if ui.add_sized([w, 26.0], b).on_hover_text(hint).clicked() {
+                    (e.adding, e.grip) = (false, None);
+                    e.tool = Tool::Mask;
+                    e.extending = (!on).then_some(subtract);
+                }
+            }
+        });
+    });
+    if let Some(k) = delete {
+        return app.delete_shape(i, k);
+    }
+    if let Some(subtract) = app.editor.extending {
+        ui.add_space(2.0);
+        shapes(app, ui, if subtract { "Retirer du masque :" } else { "Ajouter au masque :" });
+    }
+    ui.add_space(4.0);
+    let mut missing = None;
+    let e = &mut app.editor;
+    let part = e.part;
+    if let Some(s) = e.session.as_mut().and_then(|s| s.edit.masks.get_mut(i)?.shapes_mut().nth(part)) {
+        if s.is_pending()
+            && let Shape::Auto { target, .. } = s
+        {
+            missing = Some(*target);
+        }
+        shape(ui, s, &mut e.brush, &mut e.overlay);
+    }
+    if let Some(area) = missing.filter(|_| !app.detection.busy()) {
+        ui.label(RichText::new("Ce masque vient d’une autre photo : sa zone reste à trouver sur celle-ci.").small().color(theme::FAINT));
+        if ui.button("Trouver la zone").clicked() {
+            app.look_for(area, Goal::Fill);
+        }
+    }
+}
+
 /// Settings of a mask on the current tab.
 pub fn settings(app: &mut App, ui: &mut Ui, i: usize) {
+    if app.editor.page == Page::Light {
+        group(ui, "Zone du masque", false, |ui| area(app, ui, i));
+    }
     let e = &mut app.editor;
     let page = e.page;
     let Some(m) = e.session.as_mut().and_then(|s| s.edit.masks.get_mut(i)) else { return };
-    if page == Page::Light {
-        let kind = match m.shape {
-            Shape::Radial { .. } => "Forme : radial",
-            Shape::Linear { .. } => "Forme : linéaire",
-            Shape::Brush { .. } => "Forme : pinceau",
-        };
-        group(ui, kind, false, |ui| shape(ui, &mut m.shape, &mut e.brush, &mut e.overlay));
-    }
     let of = " du masque";
     let changed = page.modified_mask(m);
     let reset = match page {
@@ -268,6 +411,9 @@ fn shape(ui: &mut Ui, shape: &mut Shape, b: &mut Brush, overlay: &mut bool) {
             }
         }
         Shape::Linear { .. } => {}
+        Shape::Auto { .. } => {
+            ui.label(RichText::new("Pour corriger ses bords : Ajouter ou Retirer, puis Pinceau.").small().color(theme::FAINT));
+        }
         Shape::Brush { strokes } => {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut b.erase, false, "Peindre");
@@ -356,8 +502,9 @@ pub fn interact(app: &mut App, ui: &Ui, r: &Response, place: &Placement) {
 
     let Some(i) = app.editor.zone() else { return };
     let e = &mut app.editor;
-    let Some(m) = e.session.as_mut().and_then(|s| s.edit.masks.get_mut(i)) else { return };
-    if let Shape::Brush { strokes } = &mut m.shape {
+    let part = e.part;
+    let Some(shape) = e.session.as_mut().and_then(|s| s.edit.masks.get_mut(i)?.shapes_mut().nth(part)) else { return };
+    if let Shape::Brush { strokes } = shape {
         // The circle replaces the pointer, but only over the image: it is not drawn on the panels.
         if r.hover_pos().is_some_and(|p| r.rect.contains(p)) {
             ui.ctx().set_cursor_icon(CursorIcon::None);
@@ -376,7 +523,7 @@ pub fn interact(app: &mut App, ui: &Ui, r: &Response, place: &Placement) {
         }
         return;
     }
-    let handles = mask::handles(&m.shape, image);
+    let handles = mask::handles(shape, image);
     let nearest = |p: Pos2| {
         let d = |h: &&(Handle, [f32; 2])| space.screen(h.1).distance(p);
         handles.iter().min_by(|a, b| d(a).total_cmp(&d(b))).filter(|h| d(h) < 14.0).copied()
@@ -390,7 +537,7 @@ pub fn interact(app: &mut App, ui: &Ui, r: &Response, place: &Placement) {
     }
     if let (Some(Drag::Handle { handle, offset }), Some(p)) = (&e.grip, at) {
         let q = space.mask(p);
-        mask::drag(&mut m.shape, *handle, [q[0] + offset[0], q[1] + offset[1]], image);
+        mask::drag(shape, *handle, [q[0] + offset[0], q[1] + offset[1]], image);
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if r.hover_pos().is_some_and(|p| nearest(p).is_some()) {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -429,7 +576,7 @@ pub fn paint(app: &App, p: &Painter, r: &Response, place: &Placement) {
             line(vec![b - across, b + across], faint);
             line(vec![a, b], faint);
         }
-        Shape::Brush { .. } => {}
+        Shape::Brush { .. } | Shape::Auto { .. } => {}
     };
     if let (Some(Drag::NewMask { start }), Some(at)) = (&app.editor.grip, r.interact_pointer_pos()) {
         let end = space.mask(at);
@@ -438,14 +585,20 @@ pub fn paint(app: &App, p: &Painter, r: &Response, place: &Placement) {
         }
         return;
     }
-    let Some(m) = app.editor.zone().and_then(|i| app.editor.session.as_ref()?.edit.masks.get(i)) else { return };
-    if let Shape::Brush { .. } = m.shape {
+    if app.editor.tool.draws() {
+        return;
+    }
+    let Some(shape) = app.editor.shape() else { return };
+    if let Shape::Brush { .. } = shape {
         if let Some(at) = r.hover_pos().or(r.interact_pointer_pos().filter(|_| app.editor.grip.is_some())) {
             let radius = space.length(app.editor.brush.radius);
             p.circle_stroke(at, radius, dark);
             p.circle_stroke(at, radius, light);
             p.circle_stroke(at, radius * app.editor.brush.hardness.min(0.98), faint);
-            let erase = erases(&app.editor.brush, p.ctx());
+            // What the stroke does to the area: erasing a shape that is taken away gives back.
+            let mask = app.editor.zone().and_then(|i| app.editor.session.as_ref()?.edit.masks.get(i));
+            let negative = mask.zip(app.editor.part.checked_sub(1)).is_some_and(|(m, k)| m.parts.get(k).is_some_and(|p| p.subtract));
+            let erase = erases(&app.editor.brush, p.ctx()) != negative;
             p.line_segment([at - vec2(4.0, 0.0), at + vec2(4.0, 0.0)], light);
             if !erase {
                 p.line_segment([at - vec2(0.0, 4.0), at + vec2(0.0, 4.0)], light);
@@ -453,8 +606,8 @@ pub fn paint(app: &App, p: &Painter, r: &Response, place: &Placement) {
         }
         return;
     }
-    outline(&m.shape);
-    for (h, q) in mask::handles(&m.shape, space.image) {
+    outline(shape);
+    for (h, q) in mask::handles(shape, space.image) {
         let c = space.screen(q);
         let hot = r.hover_pos().is_some_and(|p| p.distance(c) < 14.0);
         let fill = if hot { theme::LAMP } else { Color32::WHITE };

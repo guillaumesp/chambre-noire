@@ -4,6 +4,7 @@
 //! curves and colors. Everything that does not depend on the pixel is prepared before the loops,
 //! as scalars and lookup tables, so that it ports directly to shaders.
 use crate::color::{self, M3, V3};
+use crate::coverage::Coverage;
 use crate::denoise;
 use crate::lens::LensOps;
 use crate::params::*;
@@ -183,6 +184,8 @@ fn look_lut(look: Look) -> Vec<f32> {
 #[derive(Default)]
 pub struct BrushCache {
     entries: Vec<BrushEntry>,
+    /// Areas found by a model, at the size of the rasters.
+    found: Vec<(Coverage, [usize; 2], Vec<f32>)>,
     pool: Scratch,
 }
 
@@ -244,8 +247,7 @@ fn stamp(px: &mut [f32], w: usize, h: usize, s: &Stroke) {
 
 impl BrushCache {
     pub(crate) fn raster(&mut self, strokes: &[Stroke], full: (usize, usize)) -> (usize, usize, Vec<f32>) {
-        let s = BRUSH_RES as f32 / full.0.max(full.1) as f32;
-        let (w, h) = (((full.0 as f32 * s) as usize).max(1), ((full.1 as f32 * s) as usize).max(1));
+        let [w, h] = raster_size(full);
         let Some((last, done)) = strokes.split_last() else {
             return (w, h, vec![0.0; w * h]);
         };
@@ -260,7 +262,7 @@ impl BrushCache {
         e.strokes = done.to_vec();
         let mut px = e.px.clone();
         self.entries.insert(0, e);
-        self.entries.truncate(6);
+        self.entries.truncate(8);
         stamp(&mut px, w, h, last);
         (w, h, px)
     }
@@ -306,52 +308,123 @@ impl Grid {
     }
 }
 
-fn mask_plane(m: &Mask, g: &Grid, cache: &mut BrushCache) -> Vec<f32> {
+/// Size of the rasters: brushes, and areas found by a model.
+pub(crate) fn raster_size(image: (usize, usize)) -> [usize; 2] {
+    let s = BRUSH_RES as f32 / image.0.max(image.1) as f32;
+    [((image.0 as f32 * s) as usize).max(1), ((image.1 as f32 * s) as usize).max(1)]
+}
+
+/// A mask drawn point by point, or part of one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Raster {
+    /// What the strokes leave: those that erase only remove from the others.
+    Strokes(Vec<Stroke>),
+    /// Everything they touch, whether they paint or erase.
+    Touched(Vec<Stroke>),
+    Found(Coverage),
+}
+
+impl Raster {
+    /// Those a shape needs. Strokes added to an area need both: erasing also removes from it.
+    pub fn of(shape: &Shape, adds: bool) -> Vec<Raster> {
+        match shape {
+            Shape::Brush { strokes } if adds => {
+                vec![Raster::Strokes(strokes.clone()), Raster::Touched(strokes.iter().map(|s| Stroke { erase: false, ..s.clone() }).collect())]
+            }
+            Shape::Brush { strokes } => vec![Raster::Strokes(strokes.clone())],
+            Shape::Auto { coverage, .. } => vec![Raster::Found(coverage.clone())],
+            _ => vec![],
+        }
+    }
+
+    pub fn draw(&self, image: (usize, usize), cache: &mut BrushCache) -> Vec<f32> {
+        match self {
+            Raster::Strokes(s) | Raster::Touched(s) => cache.raster(s, image).2,
+            Raster::Found(c) => {
+                let [w, h] = raster_size(image);
+                if let Some(k) = cache.found.iter().find(|k| k.0 == *c && k.1 == [w, h]) {
+                    return k.2.clone();
+                }
+                let px = c.resized(w, h);
+                cache.found.insert(0, (c.clone(), [w, h], px.clone()));
+                cache.found.truncate(3);
+                px
+            }
+        }
+    }
+}
+
+/// Values of a shape on the grid, one plane for each of its rasters.
+fn shape_planes(shape: &Shape, adds: bool, g: &Grid, cache: &mut BrushCache) -> Vec<Vec<f32>> {
     let (fw, fh) = (g.image.0 as f32, g.image.1 as f32);
     let long = fw.max(fh);
-    let brush = match &m.shape {
-        Shape::Brush { strokes } => Some(cache.raster(strokes, g.image)),
-        _ => None,
+    let fill = |out: &mut [f32], f: &(dyn Fn(f32, f32) -> f32 + Sync)| {
+        out.par_chunks_mut(g.w).enumerate().for_each(|(j, row)| {
+            for (i, o) in row.iter_mut().enumerate() {
+                let [x, y] = g.to_image(i, j);
+                *o = f(x, y);
+            }
+        });
     };
     let mut out = cache.pool.plane(g.w * g.h);
-    let (sin, cos) = match m.shape {
-        Shape::Radial { angle, .. } => angle.to_radians().sin_cos(),
-        _ => (0.0, 1.0),
-    };
-    out.par_chunks_mut(g.w).enumerate().for_each(|(j, row)| {
-        for (i, o) in row.iter_mut().enumerate() {
-            let [x, y] = g.to_image(i, j);
-            let v = match &m.shape {
-                Shape::Radial { center, radius, feather, .. } => {
-                    let (dx, dy) = (x - center[0] * fw, y - center[1] * fh);
-                    let u = (dx * cos + dy * sin) / (radius[0] * long).max(1.0);
-                    let v = (-dx * sin + dy * cos) / (radius[1] * long).max(1.0);
-                    1.0 - smooth((1.0 - feather).min(0.99), 1.0, (u * u + v * v).sqrt())
-                }
-                Shape::Linear { from, to } => {
-                    let a = [from[0] * fw, from[1] * fh];
-                    let d = [to[0] * fw - a[0], to[1] * fh - a[1]];
-                    let l2 = (d[0] * d[0] + d[1] * d[1]).max(1.0);
-                    1.0 - smooth(0.0, 1.0, ((x - a[0]) * d[0] + (y - a[1]) * d[1]) / l2)
-                }
-                Shape::Brush { .. } => {
-                    let (bw, bh, px) = brush.as_ref().unwrap();
-                    let u = (x / fw * *bw as f32 - 0.5).clamp(0.0, (*bw - 1) as f32);
-                    let v = (y / fh * *bh as f32 - 0.5).clamp(0.0, (*bh - 1) as f32);
+    match shape {
+        Shape::Radial { center, radius, angle, feather } => {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            fill(&mut out, &|x, y| {
+                let (dx, dy) = (x - center[0] * fw, y - center[1] * fh);
+                let u = (dx * cos + dy * sin) / (radius[0] * long).max(1.0);
+                let v = (-dx * sin + dy * cos) / (radius[1] * long).max(1.0);
+                1.0 - smooth((1.0 - feather).min(0.99), 1.0, (u * u + v * v).sqrt())
+            });
+        }
+        Shape::Linear { from, to } => {
+            let a = [from[0] * fw, from[1] * fh];
+            let d = [to[0] * fw - a[0], to[1] * fh - a[1]];
+            let l2 = (d[0] * d[0] + d[1] * d[1]).max(1.0);
+            fill(&mut out, &|x, y| 1.0 - smooth(0.0, 1.0, ((x - a[0]) * d[0] + (y - a[1]) * d[1]) / l2));
+        }
+        Shape::Brush { .. } | Shape::Auto { .. } => {
+            let [bw, bh] = raster_size(g.image);
+            let mut planes = vec![];
+            for (n, r) in Raster::of(shape, adds).into_iter().enumerate() {
+                let px = r.draw(g.image, cache);
+                let mut plane = if n == 0 { std::mem::take(&mut out) } else { cache.pool.plane(g.w * g.h) };
+                fill(&mut plane, &|x, y| {
+                    let u = (x / fw * bw as f32 - 0.5).clamp(0.0, (bw - 1) as f32);
+                    let v = (y / fh * bh as f32 - 0.5).clamp(0.0, (bh - 1) as f32);
                     let (x0, y0) = (u as usize, v as usize);
                     let (x1, y1) = ((x0 + 1).min(bw - 1), (y0 + 1).min(bh - 1));
                     let (fu, fv) = (u - x0 as f32, v - y0 as f32);
                     let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
-                    l(
-                        l(px[y0 * bw + x0], px[y0 * bw + x1], fu),
-                        l(px[y1 * bw + x0], px[y1 * bw + x1], fu),
-                        fv,
-                    )
-                }
-            };
-            *o = if m.invert { 1.0 - v } else { v };
+                    l(l(px[y0 * bw + x0], px[y0 * bw + x1], fu), l(px[y1 * bw + x0], px[y1 * bw + x1], fu), fv)
+                });
+                planes.push(plane);
+            }
+            return planes;
         }
-    });
+    }
+    vec![out]
+}
+
+fn mask_plane(m: &Mask, g: &Grid, cache: &mut BrushCache) -> Vec<f32> {
+    let mut out = shape_planes(&m.shape, false, g, cache).swap_remove(0);
+    for p in &m.parts {
+        let planes = shape_planes(&p.shape, !p.subtract, g, cache);
+        let each = |f: &(dyn Fn(f32, usize) -> f32 + Sync), out: &mut [f32]| {
+            out.par_chunks_mut(g.w).enumerate().for_each(|(j, row)| row.iter_mut().enumerate().for_each(|(i, o)| *o = f(*o, j * g.w + i)));
+        };
+        match &planes[..] {
+            [a] if p.subtract => each(&|v, i| v * (1.0 - a[i]), &mut out),
+            [a] => each(&|v, i| v + a[i] * (1.0 - v), &mut out),
+            // As if the strokes had been painted over the area.
+            [left, touched] => each(&|v, i| v * (1.0 - touched[i]) + left[i], &mut out),
+            _ => unreachable!("one or two planes"),
+        }
+        planes.into_iter().for_each(|p| cache.pool.give(p));
+    }
+    if m.invert {
+        out.par_iter_mut().for_each(|v| *v = 1.0 - *v);
+    }
     out
 }
 
@@ -648,7 +721,7 @@ impl ColorOps {
                 || e.tone.saturation != 0.0
                 || e.bands != [Band::default(); 8]
                 || e.grading.iter().any(|g| g.amount != 0.0)
-                || e.masks.iter().any(|m| m.enabled && m.tone.saturation != 0.0),
+                || e.masks.iter().any(|m| m.is_active() && m.tone.saturation != 0.0),
             bands: (e.bands != [Band::default(); 8]).then_some(bands),
             grade: e.grading.iter().any(|g| g.amount != 0.0).then(|| e.grading.map(|g| {
                 let (s, c) = g.hue.to_radians().sin_cos();
@@ -770,7 +843,7 @@ impl<'a> Plan<'a> {
         let step = view.w / view.out_w as f32;
         let px = |frac: f32| ((frac * long / step).round() as usize).max(1);
 
-        let masks: Vec<&Mask> = e.masks.iter().filter(|m| m.enabled).collect();
+        let masks: Vec<&Mask> = e.masks.iter().filter(|m| m.is_active()).collect();
         let any = |f: fn(&Tone) -> bool| f(&e.tone) || masks.iter().any(|m| f(&m.tone));
         let need_base = any(|t| t.highlights != 0.0 || t.shadows != 0.0 || t.clarity != 0.0);
         let base = need_base.then(|| Guided::new(px(R_BASE), 0.35));
@@ -830,7 +903,7 @@ pub fn render(src: &Source, e: &Edit, view: View, cache: &mut BrushCache, overla
     let plan = Plan::new(src, e, &view);
     let Plan { grid: g, lens, develop, masks, tones, tone, ops, enc, .. } = &plan;
     let planes: Vec<Vec<f32>> = masks.iter().map(|m| mask_plane(m, g, cache)).collect();
-    let over = overlay.and_then(|i| e.masks.get(i)).map(|m| mask_plane(m, g, cache));
+    let over = overlay.and_then(|i| e.masks.get(i)).filter(|m| !m.shapes().any(Shape::is_pending)).map(|m| mask_plane(m, g, cache));
 
     // 1. Sampling. 2. Noise.
     let pool = &mut cache.pool;
@@ -1085,6 +1158,61 @@ pub(crate) mod tests {
                 assert!(m.iter().all(|v| (-0.01..=1.01).contains(v)), "{turns} {angle} {m:?}");
             }
         }
+    }
+
+    /// Every kind of shape, added and taken away.
+    pub fn composed() -> Mask {
+        let px: Vec<f32> = (0..90 * 60).map(|i| if (i % 90) < 50 { 1.0 } else { 0.25 }).collect();
+        let stroke = |erase, y: f32| Stroke { points: vec![[0.1, y], [0.9, y + 0.1]], radius: 0.08, hardness: 0.4, flow: 0.7, erase };
+        let add = |shape| Part { shape, subtract: false };
+        let cut = |shape| Part { shape, subtract: true };
+        let mut m = Mask::new("composed", Shape::Auto { target: Area::Sky, coverage: Coverage::new(90, 60, &px) });
+        m.parts = vec![
+            add(Shape::Radial { center: [0.7, 0.4], radius: [0.2, 0.1], angle: 20.0, feather: 0.5 }),
+            cut(Shape::Linear { from: [0.5, 0.0], to: [0.5, 0.6] }),
+            add(Shape::Brush { strokes: vec![stroke(false, 0.5), stroke(true, 0.45), stroke(false, 0.3)] }),
+            cut(Shape::Brush { strokes: vec![stroke(false, 0.7), stroke(true, 0.75)] }),
+            add(m.shape.clone()),
+        ];
+        m.tone.exposure = 1.0;
+        m
+    }
+
+    fn plane(m: &Mask, size: (usize, usize)) -> Vec<f32> {
+        let s = source(size.0, size.1, |_, _| [0.1; 3]);
+        let v = View::full(&s, &Edit::default(), usize::MAX);
+        mask_plane(m, &Grid::new(&Frame::new(size, &Geometry::default()), &v, 0), &mut BrushCache::default())
+    }
+
+    #[test]
+    fn shapes_are_added_and_taken_away() {
+        // Covers the left half.
+        let half: Vec<f32> = (0..200 * 100).map(|i| if i % 200 < 100 { 1.0 } else { 0.0 }).collect();
+        let mut m = Mask::new("m", Shape::Auto { target: Area::Subject, coverage: Coverage::new(200, 100, &half) });
+        let at = |m: &Mask, x: usize| plane(m, (200, 100))[50 * 200 + x];
+        assert!(at(&m, 30) > 0.99 && at(&m, 170) < 0.01);
+        let dab = |x: f32, erase| Stroke { points: vec![[x, 0.5]], radius: 0.1, hardness: 0.9, flow: 1.0, erase };
+        // One brush extends the area and corrects it.
+        m.parts = vec![Part { shape: Shape::Brush { strokes: vec![dab(0.85, false), dab(0.15, true)] }, subtract: false }];
+        assert!(at(&m, 30) < 0.01 && at(&m, 170) > 0.99 && at(&m, 80) > 0.99);
+        // Taken away, what it erases comes back.
+        m.parts = vec![Part { shape: Shape::Brush { strokes: vec![dab(0.15, false), dab(0.4, false), dab(0.4, true)] }, subtract: true }];
+        assert!(at(&m, 30) < 0.01 && at(&m, 80) > 0.99);
+        m.invert = true;
+        assert!(at(&m, 30) > 0.99 && at(&m, 170) > 0.99 && at(&m, 80) < 0.01);
+    }
+
+    #[test]
+    fn a_mask_without_its_area_does_nothing() {
+        let s = scene(120, 80);
+        let mut m = Mask::new("m", Shape::Auto { target: Area::Sky, coverage: Coverage::default() });
+        (m.tone.exposure, m.invert) = (2.0, true);
+        assert_eq!(full(&s, &with(|e| e.masks.push(m.clone()))), full(&s, &Edit::default()));
+        // Nor as a part of another one.
+        let mut other = Mask::new("o", Shape::Linear { from: [0.0, 0.0], to: [1.0, 1.0] });
+        other.tone.exposure = 1.0;
+        other.parts.push(Part { shape: m.shape, subtract: true });
+        assert_eq!(full(&s, &with(|e| e.masks.push(other))), full(&s, &Edit::default()));
     }
 
     #[test]
